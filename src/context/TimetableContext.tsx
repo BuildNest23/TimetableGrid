@@ -11,10 +11,14 @@ import {
 } from '../types/timetable';
 import {
   HistoryState,
+  HistoryEntry,
+  SelectiveConflict,
+  SelectivePatchResult,
   EMPTY_HISTORY,
   MAX_HISTORY,
   diffData,
   applyPatch,
+  analyzeSelectivePatch,
   describeChange,
   newEntryId,
   loadHistory,
@@ -57,6 +61,20 @@ interface TimetableContextType {
   clearChangeLog: () => void;
   undo: () => void;
   redo: () => void;
+  inspectSelectiveAction: (
+    entryId: string,
+    action: 'undo' | 'redo'
+  ) => SelectivePatchResult | { status: 'missing'; conflicts: SelectiveConflict[] };
+  applySelectiveAction: (
+    entryId: string,
+    action: 'undo' | 'redo',
+    force?: boolean
+  ) => {
+    ok: boolean;
+    status: 'applied' | 'conflict' | 'noop' | 'missing';
+    conflicts?: SelectiveConflict[];
+    label?: string;
+  };
   canUndo: boolean;
   canRedo: boolean;
   savedFlash: boolean;
@@ -476,17 +494,214 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (!h.redo.length) return;
     const entry = h.redo[h.redo.length - 1];
     try {
-      const restored = normalize(applyPatch(dataRef.current, entry.patch, 'a'));
+      const prev = dataRef.current;
+      const analyzed = analyzeSelectivePatch(prev, entry.patch, 'a');
+      const restored = normalize(analyzed.status === 'noop' ? applyPatch(prev, entry.patch, 'a') : analyzed.nextData);
+      const actualPatch = diffData(prev, restored) || entry.patch;
       const str = JSON.stringify(restored);
       dataRef.current = restored;
       setData(restored);
       localStorage.setItem(STORAGE_KEY, str);
       triggerSaveIndicator();
-      commitHistory({ undo: [...h.undo, entry].slice(-MAX_HISTORY), redo: h.redo.slice(0, -1) }, str);
+      const pushed: HistoryEntry = { ...entry, patch: actualPatch };
+      commitHistory({ undo: [...h.undo, pushed].slice(-MAX_HISTORY), redo: h.redo.slice(0, -1) }, str);
     } catch (e) {
       notifyStorageError(e);
     }
   }, [triggerSaveIndicator, notifyStorageError, commitHistory]);
+
+  const inspectSelectiveAction = useCallback((
+    entryId: string,
+    action: 'undo' | 'redo'
+  ): SelectivePatchResult | { status: 'missing'; conflicts: SelectiveConflict[] } => {
+    const h = histRef.current;
+    const current = dataRef.current;
+
+    if (action === 'undo') {
+      const idx = h.undo.findIndex(e => e.id === entryId);
+      if (idx < 0) return { status: 'missing', conflicts: [] };
+      if (idx === h.undo.length - 1) {
+        return { status: 'clean', conflicts: [], nextData: current };
+      }
+      return analyzeSelectivePatch(current, h.undo[idx].patch, 'b');
+    }
+
+    // action === 'redo'
+    const redoIdx = h.redo.findIndex(e => e.id === entryId);
+    if (redoIdx >= 0) {
+      return analyzeSelectivePatch(current, h.redo[redoIdx].patch, 'a');
+    }
+
+    const undoIdx = h.undo.findIndex(e => e.id === entryId);
+    if (undoIdx >= 0) {
+      const top = h.undo[h.undo.length - 1];
+      if (top && top.revertsId === entryId) {
+        return { status: 'clean', conflicts: [], nextData: current };
+      }
+      return analyzeSelectivePatch(current, h.undo[undoIdx].patch, 'a');
+    }
+
+    return { status: 'missing', conflicts: [] };
+  }, []);
+
+  const applySelectiveAction = useCallback((
+    entryId: string,
+    action: 'undo' | 'redo',
+    force = false
+  ): {
+    ok: boolean;
+    status: 'applied' | 'conflict' | 'noop' | 'missing';
+    conflicts?: SelectiveConflict[];
+    label?: string;
+  } => {
+    const h = histRef.current;
+    const prev = dataRef.current;
+
+    if (action === 'undo') {
+      const idx = h.undo.findIndex(e => e.id === entryId);
+      if (idx < 0) return { ok: false, status: 'missing' };
+      const entry = h.undo[idx];
+
+      // Top active entry -> standard linear undo
+      if (idx === h.undo.length - 1) {
+        undo();
+        return { ok: true, status: 'applied', label: entry.where };
+      }
+
+      const analyzed = analyzeSelectivePatch(prev, entry.patch, 'b');
+      if (analyzed.status === 'noop') return { ok: false, status: 'noop' };
+      if (analyzed.status === 'conflict' && !force) {
+        return { ok: false, status: 'conflict', conflicts: analyzed.conflicts };
+      }
+
+      try {
+        const restored = normalize(analyzed.nextData);
+        const actualPatch = diffData(prev, restored);
+        if (!actualPatch) return { ok: false, status: 'noop' };
+
+        const str = JSON.stringify(restored);
+        dataRef.current = restored;
+        setData(restored);
+        localStorage.setItem(STORAGE_KEY, str);
+        triggerSaveIndicator();
+
+        const revertEntry: HistoryEntry = {
+          id: newEntryId(),
+          ts: Date.now(),
+          ...describeChange(prev, restored, actualPatch, {
+            tag: 'REVERT',
+            where: `Undid: ${entry.where}`
+          }),
+          patch: actualPatch,
+          revertsId: entry.id,
+          ...(entry.revertsId ? { reappliesId: entry.revertsId } : {})
+        };
+        commitHistory(
+          pruneHistory({ undo: [...h.undo, revertEntry].slice(-MAX_HISTORY), redo: h.redo }),
+          str
+        );
+        return { ok: true, status: 'applied', label: entry.where };
+      } catch (e) {
+        notifyStorageError(e);
+        return { ok: false, status: 'noop' };
+      }
+    }
+
+    // action === 'redo' (either an undone item in h.redo, OR a previously reverted item in h.undo)
+    const redoIdx = h.redo.findIndex(e => e.id === entryId);
+    if (redoIdx >= 0) {
+      const entry = h.redo[redoIdx];
+      const analyzed = analyzeSelectivePatch(prev, entry.patch, 'a');
+      if (analyzed.status === 'noop') return { ok: false, status: 'noop' };
+      if (analyzed.status === 'conflict' && !force) {
+        return { ok: false, status: 'conflict', conflicts: analyzed.conflicts };
+      }
+
+      try {
+        const restored = normalize(analyzed.nextData);
+        const actualPatch = diffData(prev, restored);
+        if (!actualPatch) return { ok: false, status: 'noop' };
+
+        const str = JSON.stringify(restored);
+        dataRef.current = restored;
+        setData(restored);
+        localStorage.setItem(STORAGE_KEY, str);
+        triggerSaveIndicator();
+
+        const isTopRedo = redoIdx === h.redo.length - 1;
+        const nextEntry: HistoryEntry = isTopRedo
+          ? { ...entry, patch: actualPatch }
+          : {
+              ...entry,
+              id: newEntryId(),
+              ts: Date.now(),
+              ...describeChange(prev, restored, actualPatch, {
+                tag: entry.tag,
+                where: entry.where
+              }),
+              patch: actualPatch
+            };
+        const nextRedo = [...h.redo.slice(0, redoIdx), ...h.redo.slice(redoIdx + 1)];
+        commitHistory(
+          pruneHistory({ undo: [...h.undo, nextEntry].slice(-MAX_HISTORY), redo: nextRedo }),
+          str
+        );
+        return { ok: true, status: 'applied', label: entry.where };
+      } catch (e) {
+        notifyStorageError(e);
+        return { ok: false, status: 'noop' };
+      }
+    }
+
+    const undoIdx = h.undo.findIndex(e => e.id === entryId);
+    if (undoIdx >= 0) {
+      const entry = h.undo[undoIdx];
+      const top = h.undo[h.undo.length - 1];
+      if (top && top.revertsId === entryId) {
+        undo();
+        return { ok: true, status: 'applied', label: entry.where };
+      }
+
+      const analyzed = analyzeSelectivePatch(prev, entry.patch, 'a');
+      if (analyzed.status === 'noop') return { ok: false, status: 'noop' };
+      if (analyzed.status === 'conflict' && !force) {
+        return { ok: false, status: 'conflict', conflicts: analyzed.conflicts };
+      }
+
+      try {
+        const restored = normalize(analyzed.nextData);
+        const actualPatch = diffData(prev, restored);
+        if (!actualPatch) return { ok: false, status: 'noop' };
+
+        const str = JSON.stringify(restored);
+        dataRef.current = restored;
+        setData(restored);
+        localStorage.setItem(STORAGE_KEY, str);
+        triggerSaveIndicator();
+
+        const reapplyEntry: HistoryEntry = {
+          id: newEntryId(),
+          ts: Date.now(),
+          ...describeChange(prev, restored, actualPatch, {
+            tag: 'REDO',
+            where: `Redid: ${entry.where}`
+          }),
+          patch: actualPatch,
+          reappliesId: entry.id
+        };
+        commitHistory(
+          pruneHistory({ undo: [...h.undo, reapplyEntry].slice(-MAX_HISTORY), redo: h.redo }),
+          str
+        );
+        return { ok: true, status: 'applied', label: entry.where };
+      } catch (e) {
+        notifyStorageError(e);
+        return { ok: false, status: 'noop' };
+      }
+    }
+
+    return { ok: false, status: 'missing' };
+  }, [undo, triggerSaveIndicator, notifyStorageError, commitHistory]);
 
   // Shared workload map: guaranteed weekly sum equals sum of daily counts
   const teacherWorkloadMap = useMemo(() => {
@@ -1048,6 +1263,8 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         updateData,
         undo,
         redo,
+        inspectSelectiveAction,
+        applySelectiveAction,
         changeLog: hist,
         clearChangeLog,
         canUndo: hist.undo.length > 0,

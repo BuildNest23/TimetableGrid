@@ -35,6 +35,22 @@ export interface HistoryEntry {
   /** number of extra changes not listed in `rows` */
   more: number;
   patch: Patch;
+  /** set when this entry selectively reverted an earlier entry */
+  revertsId?: string;
+  /** set when this entry selectively re-applied an earlier reverted entry */
+  reappliesId?: string;
+}
+
+export interface SelectiveConflict {
+  label: string;
+  current: string;
+  target: string;
+}
+
+export interface SelectivePatchResult {
+  status: 'clean' | 'conflict' | 'noop';
+  conflicts: SelectiveConflict[];
+  nextData: TimetableData;
 }
 
 export interface HistoryState {
@@ -108,6 +124,485 @@ export function applyPatch(data: TimetableData, patch: Patch, dir: 'b' | 'a'): T
     out.classes = list;
   }
   return out as unknown as TimetableData;
+}
+
+function deepClone<T>(v: T): T {
+  return v === undefined ? v : (JSON.parse(JSON.stringify(v)) as T);
+}
+
+function formatMapSubValue(key: string, val: unknown): string {
+  if (val === undefined || val === null) return '(none)';
+  if (key === 'teacherInfo') {
+    const info = val as { qual?: string; rank?: string; desig?: string };
+    return [info.qual, info.rank, info.desig].filter(Boolean).join(' · ') || '(empty)';
+  }
+  if (key === 'teacherLeaves') {
+    const list = (val as string[]) || [];
+    return list.length ? list.join(', ') : '(none)';
+  }
+  if (key === 'substituteBoards') {
+    const sb = val as { absent?: string[]; assigned?: Record<string, Record<string, string>> };
+    const covered = Object.values(sb.assigned || {}).reduce((n, o) => n + Object.keys(o).length, 0);
+    return `${(sb.absent || []).length} absent, ${covered} covered`;
+  }
+  return short(val);
+}
+
+function resizeClassItem(cls: ClassItem, periodsLen: number): ClassItem {
+  const subs = (cls[3] || []).slice(0, periodsLen);
+  const teas = (cls[4] || []).slice(0, periodsLen);
+  const s2s = (cls[5] || []).slice(0, periodsLen).map(s => (s ? deepClone(s) : null));
+  while (subs.length < periodsLen) subs.push('');
+  while (teas.length < periodsLen) teas.push('');
+  while (s2s.length < periodsLen) s2s.push(null);
+  return [cls[0], cls[1], cls[2], subs, teas, s2s];
+}
+
+/**
+ * Granular selective undo ('b') or redo ('a') engine.
+ * Diffs only the exact cells, dictionary keys, list items, or scalar settings
+ * touched by `patch`, preserves all unrelated newer edits, and reports any
+ * overlapping newer changes as human-readable conflicts before overwriting.
+ */
+export function analyzeSelectivePatch(
+  current: TimetableData,
+  patch: Patch,
+  dir: 'b' | 'a'
+): SelectivePatchResult {
+  const out = deepClone(current) as unknown as Record<string, unknown>;
+  const conflicts: SelectiveConflict[] = [];
+  let changed = false;
+
+  const expectedKey: 'a' | 'b' = dir === 'b' ? 'a' : 'b';
+  const targetKey: 'a' | 'b' = dir;
+
+  // 1. Handle top-level keys
+  const keys = Object.keys(patch.keys || {});
+  keys.forEach(k => {
+    const part = patch.keys[k];
+    const expected = part[expectedKey];
+    const target = part[targetKey];
+    if (eq(expected, target)) return;
+
+    // 1a. Keyed dictionary maps: diff sub-keys individually
+    if (k === 'teacherInfo' || k === 'teacherLeaves' || k === 'substituteBoards') {
+      const expMap = (expected || {}) as Record<string, unknown>;
+      const tgtMap = (target || {}) as Record<string, unknown>;
+      const curMap = { ...((out[k] || {}) as Record<string, unknown>) };
+      const subKeys = new Set([...Object.keys(expMap), ...Object.keys(tgtMap)]);
+
+      subKeys.forEach(sk => {
+        if (eq(expMap[sk], tgtMap[sk])) return;
+        const curVal = curMap[sk];
+        if (eq(curVal, tgtMap[sk])) return;
+        if (!eq(curVal, expMap[sk])) {
+          const prefix =
+            k === 'teacherInfo' ? 'Teacher details' : k === 'teacherLeaves' ? 'Leave' : 'Substitute board';
+          conflicts.push({
+            label: `${prefix} · ${sk}`,
+            current: formatMapSubValue(k, curVal),
+            target: formatMapSubValue(k, tgtMap[sk])
+          });
+        }
+        if (tgtMap[sk] === undefined) delete curMap[sk];
+        else curMap[sk] = deepClone(tgtMap[sk]);
+        changed = true;
+      });
+      out[k] = curMap;
+      return;
+    }
+
+    // 1b. Long leaves: diff by leave ID
+    if (k === 'longLeaves') {
+      type LL = { id: string; teacher: string; from: string; to: string; reason: string };
+      const expList = (expected as LL[]) || [];
+      const tgtList = (target as LL[]) || [];
+      let curList = ((out[k] as LL[]) || []).map(x => deepClone(x));
+      const fmtLL = (l?: LL) => (l ? `${l.from} → ${l.to || 'open'}` : '(none)');
+
+      const expById = new Map(expList.map(l => [l.id, l]));
+      const tgtById = new Map(tgtList.map(l => [l.id, l]));
+      const allIds = new Set([...expById.keys(), ...tgtById.keys()]);
+
+      allIds.forEach(id => {
+        const expItem = expById.get(id);
+        const tgtItem = tgtById.get(id);
+        if (eq(expItem, tgtItem)) return;
+        const curIdx = curList.findIndex(x => x.id === id);
+        const curItem = curIdx >= 0 ? curList[curIdx] : undefined;
+        if (eq(curItem, tgtItem)) return;
+        if (!eq(curItem, expItem)) {
+          const teacherName = tgtItem?.teacher || expItem?.teacher || curItem?.teacher || 'Teacher';
+          conflicts.push({
+            label: `Long leave · ${teacherName}`,
+            current: fmtLL(curItem),
+            target: fmtLL(tgtItem)
+          });
+        }
+        if (!tgtItem) {
+          if (curIdx >= 0) curList = curList.filter(x => x.id !== id);
+        } else if (curIdx >= 0) {
+          curList[curIdx] = deepClone(tgtItem);
+        } else {
+          curList.push(deepClone(tgtItem));
+        }
+        changed = true;
+      });
+      out[k] = curList;
+      return;
+    }
+
+    // 1c. Conflict & subject-repeat exception arrays: item-level set diff
+    if (k === 'conflictExceptions' || k === 'subjectConflictExceptions') {
+      const expList = (expected as unknown[]) || [];
+      const tgtList = (target as unknown[]) || [];
+      const curList = ((out[k] as unknown[]) || []).map(x => deepClone(x));
+
+      const toRemove = expList.filter(e => !tgtList.some(t => eq(e, t)));
+      const toAdd = tgtList.filter(t => !expList.some(e => eq(e, t)));
+
+      let nextList = curList;
+      toRemove.forEach(item => {
+        const idx = nextList.findIndex(c => eq(c, item));
+        if (idx >= 0) {
+          nextList = [...nextList.slice(0, idx), ...nextList.slice(idx + 1)];
+          changed = true;
+        }
+      });
+      toAdd.forEach(item => {
+        if (!nextList.some(c => eq(c, item))) {
+          nextList = [...nextList, deepClone(item)];
+          changed = true;
+        }
+      });
+      out[k] = nextList;
+      return;
+    }
+
+    // 1d. Master string lists (teachers, subjects): targeted add/remove/rename
+    if (k === 'teachers' || k === 'subjects') {
+      const expList = (expected as string[]) || [];
+      const tgtList = (target as string[]) || [];
+      let curList = ((out[k] as string[]) || []).slice();
+      const label = k === 'teachers' ? 'Teacher' : 'Subject';
+
+      const addedInExp = expList.filter(x => !tgtList.includes(x));
+      const removedFromExp = tgtList.filter(x => !expList.includes(x));
+
+      // Case: pure additions to undo (or removals to redo) -> remove addedInExp
+      if (addedInExp.length > 0 && removedFromExp.length === 0) {
+        addedInExp.forEach(name => {
+          if (!curList.includes(name)) return;
+          // Warn if this teacher/subject is currently assigned in any class schedule
+          const classesList = (out.classes as ClassItem[]) || [];
+          const usedIn = classesList
+            .filter(c =>
+              k === 'teachers'
+                ? c[1] === name || c[4]?.includes(name) || (c[5] || []).some(s => s && s.teacher === name)
+                : c[3]?.includes(name) || (c[5] || []).some(s => s && s.subject === name)
+            )
+            .map(c => c[0]);
+          if (usedIn.length > 0) {
+            conflicts.push({
+              label: `${label} · ${name}`,
+              current: `Assigned in ${usedIn.slice(0, 3).join(', ')}${usedIn.length > 3 ? '…' : ''}`,
+              target: '(remove from list)'
+            });
+          }
+          curList = curList.filter(x => x !== name);
+          changed = true;
+        });
+        out[k] = curList;
+        return;
+      }
+
+      // Case: pure removals to restore -> re-insert missing items
+      if (removedFromExp.length > 0 && addedInExp.length === 0) {
+        removedFromExp.forEach(name => {
+          if (curList.includes(name)) return;
+          const origIdx = tgtList.indexOf(name);
+          if (origIdx >= 0 && origIdx <= curList.length) {
+            curList.splice(origIdx, 0, name);
+          } else {
+            curList.push(name);
+          }
+          changed = true;
+        });
+        out[k] = curList;
+        return;
+      }
+
+      // Case: 1-to-1 rename
+      if (expList.length === tgtList.length && addedInExp.length === 1 && removedFromExp.length === 1) {
+        const fromName = addedInExp[0];
+        const toName = removedFromExp[0];
+        const idx = curList.indexOf(fromName);
+        if (idx >= 0) {
+          if (curList.includes(toName)) {
+            conflicts.push({
+              label: `${label} rename`,
+              current: `"${toName}" already exists`,
+              target: `${fromName} → ${toName}`
+            });
+          } else {
+            curList[idx] = toName;
+            changed = true;
+          }
+        } else if (!curList.includes(toName)) {
+          conflicts.push({
+            label: `${label} rename`,
+            current: `"${fromName}" was changed or removed later`,
+            target: `Restore "${toName}"`
+          });
+          curList.push(toName);
+          changed = true;
+        }
+        out[k] = curList;
+        return;
+      }
+
+      // Fallback: reorder or complex change
+      if (!eq(curList, tgtList)) {
+        if (!eq(curList, expList)) {
+          conflicts.push({
+            label: `${label}s list`,
+            current: `${curList.length} items (modified later)`,
+            target: `${tgtList.length} items`
+          });
+        }
+        out[k] = deepClone(tgtList);
+        changed = true;
+      }
+      return;
+    }
+
+    // 1e. Structural `classes` array edits (add/remove/rename/reorder)
+    if (k === 'classes') {
+      const expList = (expected as ClassItem[]) || [];
+      const tgtList = (target as ClassItem[]) || [];
+      let curList = ((out.classes as ClassItem[]) || []).map(c => deepClone(c));
+      const periodsLen = ((out.periods as number[]) || current.periods).length;
+
+      const expNames = expList.map(c => c[0]);
+      const tgtNames = tgtList.map(c => c[0]);
+      const addedInExp = expNames.filter(n => !tgtNames.includes(n));
+      const removedFromExp = tgtNames.filter(n => !expNames.includes(n));
+
+      // Pure class addition(s) -> remove those classes without touching other classes
+      if (addedInExp.length > 0 && removedFromExp.length === 0) {
+        addedInExp.forEach(name => {
+          const curCls = curList.find(c => c[0] === name);
+          if (!curCls) return;
+          const expCls = expList.find(c => c[0] === name);
+          if (expCls && !eq(curCls, expCls)) {
+            conflicts.push({
+              label: `Class · ${name}`,
+              current: 'Has newer schedule edits',
+              target: '(remove class)'
+            });
+          }
+          curList = curList.filter(c => c[0] !== name);
+          changed = true;
+        });
+        out.classes = curList;
+        return;
+      }
+
+      // Pure class removal(s) -> re-add those classes preserving newer classes
+      if (removedFromExp.length > 0 && addedInExp.length === 0) {
+        removedFromExp.forEach(name => {
+          if (curList.some(c => c[0] === name)) return;
+          const tgtCls = tgtList.find(c => c[0] === name);
+          if (!tgtCls) return;
+          const resized = resizeClassItem(tgtCls, periodsLen);
+          const origIdx = tgtNames.indexOf(name);
+          if (origIdx >= 0 && origIdx <= curList.length) curList.splice(origIdx, 0, resized);
+          else curList.push(resized);
+          changed = true;
+        });
+        out.classes = curList;
+        return;
+      }
+
+      // Pure 1-to-1 class rename -> rename in place while keeping newer schedule edits!
+      if (expList.length === tgtList.length && addedInExp.length === 1 && removedFromExp.length === 1) {
+        const fromName = addedInExp[0];
+        const toName = removedFromExp[0];
+        const idx = curList.findIndex(c => c[0] === fromName);
+        if (idx >= 0) {
+          if (curList.some(c => c[0] === toName)) {
+            conflicts.push({
+              label: 'Class rename',
+              current: `"${toName}" already exists`,
+              target: `${fromName} → ${toName}`
+            });
+          } else {
+            const expCls = expList.find(c => c[0] === fromName);
+            const tgtCls = tgtList.find(c => c[0] === toName);
+            curList[idx] = [
+              toName,
+              expCls && tgtCls && expCls[1] !== tgtCls[1] ? tgtCls[1] : curList[idx][1],
+              expCls && tgtCls && expCls[2] !== tgtCls[2] ? tgtCls[2] : curList[idx][2],
+              curList[idx][3],
+              curList[idx][4],
+              curList[idx][5]
+            ];
+            changed = true;
+          }
+        } else if (!curList.some(c => c[0] === toName)) {
+          conflicts.push({
+            label: 'Class rename',
+            current: `"${fromName}" was renamed or removed later`,
+            target: `Restore "${toName}"`
+          });
+        }
+        out.classes = curList;
+        return;
+      }
+
+      // Fallback: reorder or bulk reset
+      if (!eq(curList, tgtList)) {
+        if (!eq(curList, expList)) {
+          conflicts.push({
+            label: 'Classes & timetable',
+            current: `${curList.length} classes (modified later)`,
+            target: `${tgtList.length} classes`
+          });
+        }
+        out.classes = deepClone(tgtList);
+        changed = true;
+      }
+      return;
+    }
+
+    // 1f. Scalar / settings fields
+    const curVal = out[k];
+    if (eq(curVal, tgtValForCompare(target))) return;
+    if (!eq(curVal, expected)) {
+      conflicts.push({
+        label: FIELD_LABELS[k] || k,
+        current: short(curVal),
+        target: short(target)
+      });
+    }
+    if (target === undefined) delete out[k];
+    else out[k] = deepClone(target);
+    changed = true;
+  });
+
+  // 2. Handle in-place class edits cell-by-cell
+  if (patch.cls) {
+    const curClasses = ((out.classes as ClassItem[]) || []).map(c => deepClone(c));
+    const periods = ((out.periods as number[]) || current.periods);
+
+    Object.keys(patch.cls).forEach(idxStr => {
+      const part = patch.cls![idxStr];
+      const expCls = part[expectedKey] as ClassItem;
+      const tgtCls = part[targetKey] as ClassItem;
+      if (!expCls || !tgtCls || eq(expCls, tgtCls)) return;
+
+      // Find matching class by name first (safe across class reorders), fallback to index
+      let ci = curClasses.findIndex(c => c[0] === expCls[0]);
+      if (ci < 0) ci = curClasses.findIndex(c => c[0] === tgtCls[0]);
+      if (ci < 0) {
+        const rawIdx = Number(idxStr);
+        if (rawIdx >= 0 && rawIdx < curClasses.length && curClasses[rawIdx][0] === expCls[0]) {
+          ci = rawIdx;
+        }
+      }
+
+      if (ci < 0) {
+        conflicts.push({
+          label: `Class · ${expCls[0]}`,
+          current: '(class was removed or renamed)',
+          target: 'Restore class'
+        });
+        curClasses.push(resizeClassItem(tgtCls, periods.length));
+        changed = true;
+        return;
+      }
+
+      const curCls = curClasses[ci];
+      const subs = curCls[3].slice();
+      const teas = curCls[4].slice();
+      const s2s = (curCls[5] || periods.map(() => null)).map(s => (s ? deepClone(s) : null));
+      let incharge = curCls[1];
+      let section = curCls[2];
+
+      if (expCls[1] !== tgtCls[1] && incharge !== tgtCls[1]) {
+        if (incharge !== expCls[1]) {
+          conflicts.push({
+            label: `${curCls[0]} · Incharge`,
+            current: short(incharge),
+            target: short(tgtCls[1])
+          });
+        }
+        incharge = tgtCls[1];
+        changed = true;
+      }
+
+      if (expCls[2] !== tgtCls[2] && section !== tgtCls[2]) {
+        if (section !== expCls[2]) {
+          conflicts.push({
+            label: `${curCls[0]} · Section`,
+            current: short(section),
+            target: short(tgtCls[2])
+          });
+        }
+        section = tgtCls[2];
+        changed = true;
+      }
+
+      const maxP = Math.max(expCls[3]?.length || 0, tgtCls[3]?.length || 0);
+      for (let p = 0; p < maxP; p++) {
+        const expCell = [expCls[3]?.[p] || '', expCls[4]?.[p] || '', expCls[5]?.[p] || null];
+        const tgtCell = [tgtCls[3]?.[p] || '', tgtCls[4]?.[p] || '', tgtCls[5]?.[p] || null];
+        if (eq(expCell, tgtCell)) continue;
+
+        if (p >= periods.length) {
+          conflicts.push({
+            label: `${curCls[0]} · Period ${p + 1}`,
+            current: '(period removed)',
+            target: cellText(tgtCls, p)
+          });
+          continue;
+        }
+
+        const curCell = [subs[p] || '', teas[p] || '', s2s[p] || null];
+        if (eq(curCell, tgtCell)) continue;
+
+        if (!eq(curCell, expCell)) {
+          conflicts.push({
+            label: `${curCls[0]} · Period ${periods[p] ?? p + 1}`,
+            current: cellText(curCls, p),
+            target: cellText(tgtCls, p)
+          });
+        }
+
+        subs[p] = tgtCls[3]?.[p] || '';
+        teas[p] = tgtCls[4]?.[p] || '';
+        s2s[p] = tgtCls[5]?.[p] ? deepClone(tgtCls[5][p]) : null;
+        changed = true;
+      }
+
+      curClasses[ci] = [curCls[0], incharge, section, subs, teas, s2s];
+    });
+
+    out.classes = curClasses;
+  }
+
+  if (!changed) {
+    return { status: 'noop', conflicts: [], nextData: current };
+  }
+  return {
+    status: conflicts.length > 0 ? 'conflict' : 'clean',
+    conflicts,
+    nextData: out as unknown as TimetableData
+  };
+}
+
+function tgtValForCompare(v: unknown): unknown {
+  return v;
 }
 
 // ---------------------------------------------------------------- description
