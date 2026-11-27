@@ -1,12 +1,16 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { useTimetable } from '../context/TimetableContext';
+import { useToast } from '../context/ToastContext';
+import { useShare } from '../context/ShareContext';
 import { DAY_NAMES, SubstituteBoard } from '../types/timetable';
 import { formatPeriodsDW } from '../utils/periodsDW';
 import { buildSubstituteDoc, SubstituteDocRow } from '../utils/printDocs';
-import { createTimetableCanvas, shareOrDownloadCanvas } from '../utils/canvasExport';
+import { createTimetableCanvas } from '../utils/canvasExport';
 import { triggerPrint } from '../utils/printUtils';
 import { dateKey } from '../utils/dates';
 import { useBackClose } from '../hooks/useBackClose';
+import { ConfirmModal, ConfirmDialogOptions } from '../components/ConfirmModal';
 import {
   autoFillAssignments,
   candidatesFor,
@@ -49,12 +53,12 @@ const TABS: { id: TabId; label: string }[] = [
 
 const EMPTY_BOARD: SubstituteBoard = { absent: [], assigned: {} };
 
-const CARD = 'bg-white dark:bg-stone-900 rounded-3xl border border-stone-200 dark:border-stone-800 shadow-xs';
-const LABEL = 'block text-[11px] font-bold text-stone-500 uppercase tracking-wider mb-1';
+const CARD = 'bg-white dark:bg-[#1A1C19] rounded-2xl border border-[#E2DFD7] dark:border-[#2D302A]';
+const LABEL = 'block text-xs font-semibold text-[#5C5B55] dark:text-[#A6A59D] mb-1.5';
 const INPUT =
-  'w-full px-3.5 py-2.5 bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl text-sm font-semibold text-stone-900 dark:text-stone-100 focus:outline-hidden focus:ring-2 focus:ring-emerald-600';
+  'w-full min-h-[44px] px-3.5 py-2 bg-[#F6F5F1] dark:bg-[#111210] border border-[#E2DFD7] dark:border-[#2D302A] rounded-xl text-sm font-medium text-[#1C1D1A] dark:text-[#ECEBE6] focus:outline-hidden focus:ring-2 focus:ring-[#1B4D3E] dark:focus:ring-[#4E9670]';
 const BTN_SOFT =
-  'px-3.5 py-2 bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 disabled:opacity-50';
+  'min-h-[44px] px-3.5 bg-[#F6F5F1] hover:bg-[#EFECE5] dark:bg-[#222520] dark:hover:bg-[#2C3029] border border-[#E2DFD7] dark:border-[#2D302A] text-[#1C1D1A] dark:text-[#ECEBE6] rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50';
 
 export const SubstituteView: React.FC<SubstituteViewProps> = ({
   initialTeacher,
@@ -69,8 +73,9 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
     getLongLeavesForDate,
     teacherPeriodSummary
   } = useTimetable();
+  const toast = useToast();
+  const { saveCanvasPng, shareCanvasPng } = useShare();
 
-  /* ---------- date ---------- */
   const isValidSchoolDay = (key: string): boolean => dayIndexForDate(data, key) >= 0;
 
   const [leaveDate, setLeaveDate] = useState<string>(() => {
@@ -80,7 +85,6 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
     return isValidSchoolDay(today) ? today : nextSchoolDayFrom(data, today);
   });
 
-  // On mount: if the stored date is empty, in the past or not a school day, snap to the next school day
   useEffect(() => {
     const today = dateKey();
     const stored = data.leaveDate || '';
@@ -93,7 +97,6 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Opened from the Dashboard "absent" card: add that teacher to today's board
   useEffect(() => {
     if (!initialTeacher || !data.teachers.includes(initialTeacher)) return;
     const today = dateKey();
@@ -114,7 +117,6 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
   const dayIdx = useMemo(() => dayIndexForDate(data, leaveDate), [data, leaveDate]);
   const isDayInWeek = dayIdx >= 0;
 
-  /* ---------- the saved board for this date ---------- */
   const board = data.substituteBoards[leaveDate] || EMPTY_BOARD;
   const absent = useMemo(() => board.absent.filter(t => data.teachers.includes(t)), [board.absent, data.teachers]);
   const assigned = board.assigned;
@@ -130,12 +132,10 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
     });
   };
 
-  /* ---------- leaves ---------- */
   const onLeaveAll = useMemo(() => getLeavesForDate(leaveDate), [getLeavesForDate, leaveDate]);
   const longLeavesOnDate = useMemo(() => getLongLeavesForDate(leaveDate), [getLongLeavesForDate, leaveDate]);
   const otherLeaves = useMemo(() => onLeaveAll.filter(t => !absent.includes(t)), [onLeaveAll, absent]);
 
-  /* ---------- rules ---------- */
   const showWorkloadCol = data.substituteRecommendWorkload !== false;
   const showGroupCol = data.substituteRecommendGroup !== false;
   const rules: SubRules = {
@@ -159,23 +159,29 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
     return i ? [i.rank, i.qual].filter(Boolean).join(' ') : '';
   };
 
-  /* ---------- UI state ---------- */
   const [tab, setTab] = useState<TabId>('assign');
   const [pick, setPick] = useState<{ abs: string; pi: number } | null>(null);
   const [pickSearch, setPickSearch] = useState('');
   const [addOpen, setAddOpen] = useState(false);
   const [addSearch, setAddSearch] = useState('');
-  const [notice, setNotice] = useState('');
   const [isExporting, setIsExporting] = useState(false);
   const [leaveMode, setLeaveMode] = useState<'short' | 'long'>('short');
 
-  // Long leave form
   const [showLongLeaveForm, setShowLongLeaveForm] = useState(false);
   const [editingLongLeaveId, setEditingLongLeaveId] = useState<string | null>(null);
   const [llTeacher, setLlTeacher] = useState<string>(data.teachers[0] || '');
   const [llFrom, setLlFrom] = useState<string>(dateKey());
   const [llTo, setLlTo] = useState<string>('');
   const [llReason, setLlReason] = useState<string>('');
+
+  const [confirmState, setConfirmState] = useState<{
+    isOpen: boolean;
+    options: ConfirmDialogOptions;
+    action?: () => void;
+  }>({
+    isOpen: false,
+    options: { message: '' }
+  });
 
   const sheetOpen = !!pick || addOpen;
   useEffect(() => {
@@ -185,13 +191,6 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
     };
   }, [sheetOpen]);
 
-  useEffect(() => {
-    if (!notice) return;
-    const id = setTimeout(() => setNotice(''), 4000);
-    return () => clearTimeout(id);
-  }, [notice]);
-
-  /* ---------- board actions ---------- */
   const addAbsent = (t: string) =>
     writeBoard(b => (b.absent.includes(t) ? b : { ...b, absent: [...b.absent, t] }));
 
@@ -236,14 +235,15 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
     );
     const filled = after - before;
     const left = total - after;
-    setNotice(
-      filled === 0 && left === 0
-        ? 'Everything is already covered.'
-        : `Filled ${filled} period${filled === 1 ? '' : 's'}${left > 0 ? ` · ${left} still need someone (no free teacher)` : ''}.`
-    );
+    if (filled === 0 && left === 0) {
+      toast.info('All periods are already covered.');
+    } else {
+      toast.success(
+        `Filled ${filled} period${filled === 1 ? '' : 's'}${left > 0 ? ` · ${left} uncovered` : ''}`
+      );
+    }
   };
 
-  /* ---------- status of an assigned cell ---------- */
   const cellIssue = (abs: string, pi: number): string => {
     const sub = assigned[abs]?.[String(pi)];
     if (!sub) return '';
@@ -259,7 +259,6 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
     return '';
   };
 
-  /* ---------- rows for print / PNG / sheet ---------- */
   const docRows = (abs: string): SubstituteDocRow[] =>
     data.periods.map((p, pi) => {
       const info = teachingAt(data, abs, pi, dayIdx).join(', ');
@@ -302,17 +301,41 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
       variant
     );
 
-  const handlePrint = () => {
-    if (!absent.length) {
-      alert('Add an absent teacher first.');
-      return;
-    }
-    triggerPrint(buildSheetHtml('print'), { orientation: 'portrait', printSize: 'm', title: `Substitute Sheet - ${absent.join(', ')} - ${leaveDate}` });
+  const buildPlainTextSummary = () => {
+    const lines = [
+      `${data.schoolName || 'School'} — Substitute Sheet (${DAY_NAMES[dayIdx] || ''} ${leaveDate})`
+    ];
+    absent.forEach(a => {
+      lines.push(`\nAbsent: ${a}`);
+      const need = periodsNeedingCover(data, a, dayIdx);
+      if (!need.length) {
+        lines.push('  No periods to cover');
+      } else {
+        need.forEach(pi => {
+          const sub = assigned[a]?.[String(pi)] || 'Unassigned';
+          const cls = teachingAt(data, a, pi, dayIdx).join(', ');
+          lines.push(`  P${data.periods[pi]} (${cls}): ${sub}`);
+        });
+      }
+    });
+    return lines.join('\n');
   };
 
-  const handleExportImage = async () => {
+  const handlePrint = () => {
     if (!absent.length) {
-      alert('Add an absent teacher first.');
+      toast.error('Add an absent teacher first.');
+      return;
+    }
+    triggerPrint(buildSheetHtml('print'), {
+      orientation: 'portrait',
+      printSize: 'm',
+      title: `Substitute Sheet - ${absent.join(', ')} - ${leaveDate}`
+    });
+  };
+
+  const handleExportImage = async (share: boolean) => {
+    if (!absent.length) {
+      toast.error('Add an absent teacher first.');
       return;
     }
     setIsExporting(true);
@@ -328,16 +351,24 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
       });
       const safeName = absent.map(a => a.replace(/\s+/g, '-')).join('_');
       const fileName = `TimetableGrid-Substitute-${safeName}-${leaveDate}.png`;
-      await shareOrDownloadCanvas(canvas, fileName, `Substitute Board — ${absent.join(', ')}`);
+      if (share) {
+        await shareCanvasPng({
+          canvas,
+          fileName,
+          title: `Substitute Board — ${absent.join(', ')}`,
+          fallbackText: buildPlainTextSummary()
+        });
+      } else {
+        await saveCanvasPng(canvas, fileName);
+      }
     } catch (err) {
       console.error('Substitute image export error:', err);
-      alert('Failed to generate substitute board image.');
+      toast.error('Failed to generate substitute board image.');
     } finally {
       setIsExporting(false);
     }
   };
 
-  /* ---------- leaves actions ---------- */
   const handleToggleShortLeave = (teacher: string, checked: boolean) => {
     const cur = onLeaveAll.filter(t => !longLeavesOnDate.some(ll => ll.teacher === t));
     setLeavesForDate(leaveDate, checked ? [...cur, teacher] : cur.filter(t => t !== teacher));
@@ -345,11 +376,11 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
 
   const handleSaveLongLeave = () => {
     if (!llTeacher || !llFrom) {
-      alert('Please select teacher and from date.');
+      toast.error('Please select a teacher and start date.');
       return;
     }
     if (llTo && llFrom > llTo) {
-      alert('From date must be before To date.');
+      toast.error('Start date must be before end date.');
       return;
     }
     updateData(prev => {
@@ -367,12 +398,14 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
     setEditingLongLeaveId(null);
     setLlReason('');
     setLlTo('');
+    toast.success('Long leave saved');
   };
 
-  const handleRemoveLongLeave = (id: string) =>
+  const handleRemoveLongLeave = (id: string) => {
     updateData(prev => ({ ...prev, longLeaves: (prev.longLeaves || []).filter(ll => ll.id !== id) }));
+    toast.info('Long leave removed');
+  };
 
-  /* ---------- derived: on leave but not on the absent list ---------- */
   const needsCoverNotAdded = useMemo(
     () =>
       onLeaveAll.filter(
@@ -381,50 +414,43 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
     [onLeaveAll, absent, data, dayIdx]
   );
 
-  /* ============================== PIECES ============================== */
-  const renderTags = (c: Candidate, isBest: boolean) => (
-    <>
-      {isBest && <Tag>Best</Tag>}
-      {c.available && rules.group && tierLabel(c.tier) && <Tag>{tierLabel(c.tier)}</Tag>}
-      {c.available && c.coversToday > 0 && <Tag warn>{c.coversToday} today</Tag>}
-    </>
-  );
+  const candidateHintText = (c: Candidate, isBest: boolean): string => {
+    const parts: string[] = [];
+    if (isBest) parts.push('Best');
+    if (c.available && rules.group && tierLabel(c.tier)) parts.push(tierLabel(c.tier));
+    if (c.available && c.coversToday > 0) parts.push(`${c.coversToday} today`);
+    return parts.join(' · ');
+  };
 
   const renderAssign = () => (
     <div className="space-y-4">
-      <div className={`${CARD} p-4 flex items-center justify-between gap-3`}>
-        <p className="text-xs text-stone-500 min-w-0">
-          Pick a teacher for each period, or let Auto-fill choose the best free teacher for every empty period.
+      <div className={`${CARD} p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3`}>
+        <p className="text-xs sm:text-sm text-[#5C5B55] dark:text-[#A6A59D]">
+          Pick a substitute per period, or auto-fill every uncovered period using balanced workload.
         </p>
         <button
           type="button"
           onClick={handleAutoFill}
           disabled={!absent.length}
-          className="shrink-0 px-3.5 py-2 bg-emerald-800 hover:bg-emerald-900 text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center gap-1.5 disabled:opacity-50"
+          className="shrink-0 min-h-[44px] px-4 bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] dark:hover:bg-[#5CA880] text-white dark:text-[#0B1610] rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 disabled:opacity-40"
         >
-          <Sparkles className="w-3.5 h-3.5" />
+          <Sparkles className="w-4 h-4" />
           <span>Auto-fill all</span>
         </button>
       </div>
 
-      {notice && (
-        <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/60 rounded-xl text-xs text-emerald-900 dark:text-emerald-200 font-semibold">
-          {notice}
-        </div>
-      )}
-
       {needsCoverNotAdded.length > 0 && (
-        <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 rounded-xl text-xs text-amber-900 dark:text-amber-200 space-y-2">
-          <div className="font-semibold">On leave today and teaching, but not in the absent list:</div>
+        <div className="p-4 bg-[#FEF9EB] dark:bg-[#292214] border border-[#FDE68A] dark:border-[#6B4B16] rounded-2xl text-xs text-[#92400E] dark:text-[#FBBF24] space-y-2">
+          <div className="font-semibold">Marked on leave today but not yet in the absent board:</div>
           <div className="flex flex-wrap gap-2">
             {needsCoverNotAdded.map(t => (
               <button
                 key={t}
                 type="button"
                 onClick={() => addAbsent(t)}
-                className="px-2.5 py-1 rounded-full bg-white dark:bg-stone-900 border border-amber-300 dark:border-amber-800 font-bold"
+                className="min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#1A1C19] border border-[#F59E0B]/50 font-semibold text-[#92400E] dark:text-[#FBBF24]"
               >
-                + {t}
+                + Add {t}
               </button>
             ))}
           </div>
@@ -432,7 +458,9 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
       )}
 
       {!absent.length && (
-        <div className={`${CARD} p-5 text-xs text-stone-500`}>Add an absent teacher to start.</div>
+        <div className={`${CARD} p-6 text-sm text-[#7C7A72] text-center`}>
+          Add an absent teacher above to start planning cover.
+        </div>
       )}
 
       {absent.map(a => {
@@ -440,48 +468,50 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
         const done = need.filter(pi => assigned[a]?.[String(pi)]).length;
         const freePeriods = data.periods.filter((_, pi) => !need.includes(pi));
         return (
-          <div key={a} className={`${CARD} p-4`}>
+          <div key={a} className={`${CARD} p-4 sm:p-5`}>
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <div className="font-black text-stone-900 dark:text-stone-100 truncate">{a}</div>
-                <div className="text-[11px] text-stone-500">{infoLine(a) || 'No group set'}</div>
+                <div className="text-base font-bold text-[#1C1D1A] dark:text-[#ECEBE6] truncate">{a}</div>
+                <div className="text-xs text-[#5C5B55] dark:text-[#A6A59D] tabular-nums mt-0.5">
+                  {[
+                    infoLine(a) || 'No group set',
+                    need.length ? `${done} of ${need.length} covered` : 'No periods to cover'
+                  ].join(' · ')}
+                </div>
               </div>
               {done > 0 && (
                 <button
                   type="button"
                   onClick={() => clearAssignments(a)}
-                  className="text-xs font-bold text-rose-600 hover:underline shrink-0"
+                  className="min-h-[44px] px-2 text-xs font-semibold text-[#991B1B] dark:text-[#F87171] hover:underline shrink-0"
                 >
-                  Clear
+                  Clear picks
                 </button>
               )}
             </div>
 
-            <div className="h-1.5 bg-stone-200 dark:bg-stone-800 rounded-full overflow-hidden mt-3">
+            <div className="h-1.5 bg-[#EFECE5] dark:bg-[#222520] rounded-full overflow-hidden mt-3">
               <div
-                className="h-full bg-emerald-700 transition-all"
+                className="h-full bg-[#1B4D3E] dark:bg-[#4E9670] transition-all"
                 style={{ width: `${need.length ? (done / need.length) * 100 : 0}%` }}
               />
             </div>
-            <div className="text-[11px] text-stone-500 mt-1">
-              {need.length ? `${done} of ${need.length} periods covered` : 'No periods to cover on this date'}
-            </div>
 
-            <div className="mt-2">
+            <div className="mt-3 divide-y divide-[#EFECE5] dark:divide-[#242722]">
               {need.map(pi => {
                 const sub = assigned[a]?.[String(pi)];
                 const issue = cellIssue(a, pi);
                 return (
-                  <div key={pi} className="py-2.5 border-t border-stone-100 dark:border-stone-800/70">
+                  <div key={pi} className="py-2.5">
                     <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 grid place-items-center font-black text-xs shrink-0">
+                      <div className="w-9 h-9 rounded-lg bg-[#E6F0EC] dark:bg-[#192C23] text-[#1B4D3E] dark:text-[#6BB68E] grid place-items-center font-mono font-bold text-xs tabular-nums shrink-0">
                         P{data.periods[pi]}
                       </div>
                       <div className="flex-1 min-w-0">
-                        <div className="text-[13px] font-bold text-stone-900 dark:text-stone-100 truncate">
+                        <div className="text-sm font-semibold text-[#1C1D1A] dark:text-[#ECEBE6] truncate">
                           {teachingAt(data, a, pi, dayIdx).join(', ')}
                         </div>
-                        <div className="text-[11px] text-stone-500">needs cover</div>
+                        <div className="text-xs text-[#7C7A72] dark:text-[#82817A]">Needs cover</div>
                       </div>
                       <button
                         type="button"
@@ -489,21 +519,21 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
                           setPickSearch('');
                           setPick({ abs: a, pi });
                         }}
-                        className={`min-w-28 max-w-40 truncate px-3 py-2 rounded-xl text-[13px] text-left font-bold border transition ${
+                        className={`min-h-[44px] min-w-[120px] max-w-[180px] truncate px-3 rounded-xl text-xs sm:text-sm text-left font-semibold border transition-colors ${
                           sub && issue
-                            ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-900 text-rose-700 dark:text-rose-300'
+                            ? 'bg-[#FDF2F2] dark:bg-[#2A1818] border-[#FECACA] dark:border-[#5C2323] text-[#991B1B] dark:text-[#FCA5A5]'
                             : sub
-                            ? 'bg-emerald-50 dark:bg-emerald-950/50 border-transparent text-emerald-800 dark:text-emerald-300'
-                            : 'bg-stone-50 dark:bg-stone-950 border-dashed border-stone-300 dark:border-stone-700 text-stone-500 font-semibold'
+                              ? 'bg-[#E6F0EC] dark:bg-[#192C23] border-[#C6DDD3] dark:border-[#264234] text-[#1B4D3E] dark:text-[#6BB68E]'
+                              : 'bg-[#F6F5F1] dark:bg-[#111210] border-dashed border-[#C7C3B8] dark:border-[#3A3E36] text-[#5C5B55] dark:text-[#A6A59D]'
                         }`}
                       >
                         {sub || 'Pick teacher'}
                       </button>
                     </div>
                     {issue && (
-                      <div className="mt-1.5 ml-12 flex items-start gap-1.5 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
-                        <TriangleAlert className="w-3.5 h-3.5 shrink-0 mt-px" />
-                        <span>{issue}. Pick someone else.</span>
+                      <div className="mt-1.5 ml-12 flex items-start gap-1.5 text-xs font-medium text-[#991B1B] dark:text-[#FCA5A5]">
+                        <TriangleAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        <span>{issue}. Choose another teacher.</span>
                       </div>
                     )}
                   </div>
@@ -512,8 +542,8 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
             </div>
 
             {need.length > 0 && freePeriods.length > 0 && (
-              <div className="text-[11px] text-stone-400 mt-1 pt-2 border-t border-stone-100 dark:border-stone-800/70">
-                Free: {freePeriods.map(p => `P${p}`).join(', ')} · no cover needed
+              <div className="text-xs text-[#7C7A72] dark:text-[#82817A] mt-2 pt-2.5 border-t border-[#EFECE5] dark:border-[#242722] tabular-nums">
+                Free periods: {freePeriods.map(p => `P${p}`).join(', ')} · no cover needed
               </div>
             )}
           </div>
@@ -523,47 +553,57 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
   );
 
   const renderSheet = () => {
-    if (!absent.length) return <div className={`${CARD} p-5 text-xs text-stone-500`}>Add an absent teacher first.</div>;
+    if (!absent.length) {
+      return <div className={`${CARD} p-6 text-sm text-[#7C7A72] text-center`}>Add an absent teacher first.</div>;
+    }
     const rowsNeeded = data.periods
       .map((p, pi) => ({ p, pi }))
       .filter(({ pi }) => absent.some(a => teachingAt(data, a, pi, dayIdx).length > 0));
     return (
-      <div className={`${CARD} p-4`}>
-        <div className="flex items-center justify-between mb-3">
-          <b className="text-sm text-stone-900 dark:text-stone-100">Substitute sheet</b>
-          <span className="text-[11px] text-stone-500">{DAY_NAMES[dayIdx] ? `${DAY_NAMES[dayIdx]}, ` : ''}{leaveDate}</span>
+      <div className={`${CARD} overflow-hidden`}>
+        <div className="px-4 py-3.5 border-b border-[#E2DFD7] dark:border-[#2D302A] flex items-center justify-between gap-2">
+          <h3 className="text-sm font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">Substitute Sheet</h3>
+          <span className="text-xs text-[#5C5B55] dark:text-[#A6A59D] tabular-nums">
+            {DAY_NAMES[dayIdx] ? `${DAY_NAMES[dayIdx]} · ` : ''}{leaveDate}
+          </span>
         </div>
         {rowsNeeded.length === 0 ? (
-          <div className="text-xs text-stone-500">No periods need cover on this date.</div>
+          <div className="p-6 text-sm text-[#7C7A72]">No periods need cover on this date.</div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse">
-              <thead>
-                <tr className="bg-stone-100 dark:bg-stone-800">
-                  <th className="py-2.5 px-3 font-bold text-stone-700 dark:text-stone-300 border border-stone-200 dark:border-stone-700">Period</th>
+              <thead className="bg-[#EFECE5] dark:bg-[#222520]">
+                <tr>
+                  <th className="py-3 px-3.5 font-bold text-[#5C5B55] dark:text-[#A6A59D] border-b border-r border-[#E2DFD7] dark:border-[#2D302A]">
+                    Period
+                  </th>
                   {absent.map(a => (
-                    <th key={a} className="py-2.5 px-3 font-bold text-stone-700 dark:text-stone-300 border border-stone-200 dark:border-stone-700">{a}</th>
+                    <th key={a} className="py-3 px-3.5 font-bold text-[#1C1D1A] dark:text-[#ECEBE6] border-b border-r last:border-r-0 border-[#E2DFD7] dark:border-[#2D302A]">
+                      {a}
+                    </th>
                   ))}
                 </tr>
               </thead>
-              <tbody>
+              <tbody className="divide-y divide-[#EFECE5] dark:divide-[#242722]">
                 {rowsNeeded.map(({ p, pi }) => (
                   <tr key={pi}>
-                    <td className="py-2.5 px-3 font-bold border border-stone-200 dark:border-stone-700">P{p}</td>
+                    <td className="py-3 px-3.5 font-mono font-bold text-[#1C1D1A] dark:text-[#ECEBE6] border-r border-[#EFECE5] dark:border-[#242722] tabular-nums">
+                      P{p}
+                    </td>
                     {absent.map(a => {
                       const info = teachingAt(data, a, pi, dayIdx).join(', ');
                       const sub = assigned[a]?.[String(pi)];
                       return (
-                        <td key={a} className="py-2.5 px-3 align-top border border-stone-200 dark:border-stone-700">
+                        <td key={a} className="py-3 px-3.5 align-top border-r last:border-r-0 border-[#EFECE5] dark:border-[#242722]">
                           {!info ? (
-                            <span className="text-stone-400">—</span>
+                            <span className="text-[#7C7A72]">—</span>
                           ) : sub ? (
                             <>
-                              <b className="text-stone-900 dark:text-stone-100">{sub}</b>
-                              <div className="text-[11px] text-stone-500">{info}</div>
+                              <div className="font-semibold text-sm text-[#1C1D1A] dark:text-[#ECEBE6]">{sub}</div>
+                              <div className="text-xs text-[#5C5B55] dark:text-[#A6A59D]">{info}</div>
                             </>
                           ) : (
-                            <span className="text-rose-600 font-semibold">Not assigned</span>
+                            <span className="text-[#991B1B] dark:text-[#F87171] font-semibold">Not assigned</span>
                           )}
                         </td>
                       );
@@ -587,24 +627,26 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
     });
     const names = Object.keys(covers).sort((x, y) => covers[y].length - covers[x].length || x.localeCompare(y));
     return (
-      <div className={`${CARD} p-4`}>
-        <b className="text-sm text-stone-900 dark:text-stone-100">Who is covering on this date</b>
-        <p className="text-xs text-stone-500 mb-3">Check that the extra load stays fair.</p>
+      <div className={`${CARD} p-4 sm:p-5`}>
+        <h3 className="text-sm font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">Cover Load Distribution</h3>
+        <p className="text-xs text-[#5C5B55] dark:text-[#A6A59D] mt-0.5 mb-3">
+          Verify extra cover periods stay balanced across staff.
+        </p>
         {names.length === 0 ? (
-          <div className="text-xs text-stone-400 italic">No cover assigned yet.</div>
+          <div className="text-sm text-[#7C7A72] py-4">No cover assigned yet.</div>
         ) : (
-          <div className="divide-y divide-stone-100 dark:divide-stone-800/60">
+          <div className="divide-y divide-[#EFECE5] dark:divide-[#242722]">
             {names.map(t => (
-              <div key={t} className="py-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-sm text-stone-900 dark:text-stone-100">{t}</span>
-                  <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300">
-                    {covers[t].length} cover{covers[t].length > 1 ? 's' : ''}
-                  </span>
+              <div key={t} className="py-3 flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="font-semibold text-sm text-[#1C1D1A] dark:text-[#ECEBE6]">{t}</div>
+                  <div className="text-xs text-[#5C5B55] dark:text-[#A6A59D] mt-0.5 tabular-nums">
+                    Own load {fmtLoad(getTeacherTotalPeriods(t))} · {covers[t].join(', ')}
+                  </div>
                 </div>
-                <div className="text-[11px] text-stone-500 mt-0.5">
-                  Own load {fmtLoad(getTeacherTotalPeriods(t))} · {covers[t].join(', ')}
-                </div>
+                <span className="text-xs font-mono font-bold text-[#1B4D3E] dark:text-[#6BB68E] shrink-0 tabular-nums">
+                  {covers[t].length} cover{covers[t].length > 1 ? 's' : ''}
+                </span>
               </div>
             ))}
           </div>
@@ -615,16 +657,16 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
 
   const renderLeaves = () => (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-1 p-1 bg-stone-200/70 dark:bg-stone-800 rounded-2xl">
+      <div className="grid grid-cols-2 gap-1 p-1 bg-[#EFECE5] dark:bg-[#222520] rounded-xl border border-[#E2DFD7] dark:border-[#2D302A] sm:max-w-md">
         {(['short', 'long'] as const).map(m => (
           <button
             key={m}
             type="button"
             onClick={() => setLeaveMode(m)}
-            className={`min-h-[38px] rounded-xl text-xs font-bold transition ${
+            className={`min-h-[44px] rounded-lg text-xs font-semibold transition-colors ${
               leaveMode === m
-                ? 'bg-white dark:bg-stone-700 text-emerald-800 dark:text-emerald-300 shadow-xs'
-                : 'text-stone-600 dark:text-stone-300'
+                ? 'bg-white dark:bg-[#1A1C19] text-[#1B4D3E] dark:text-[#6BB68E] shadow-xs'
+                : 'text-[#5C5B55] dark:text-[#A6A59D]'
             }`}
           >
             {m === 'short' ? 'Short leave (this date)' : 'Long leave'}
@@ -633,28 +675,41 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
       </div>
 
       {leaveMode === 'short' ? (
-        <div className={`${CARD} p-4`}>
-          <div className="flex items-start justify-between gap-3 mb-1">
+        <div className={`${CARD} p-4 sm:p-5`}>
+          <div className="flex items-start justify-between gap-3 mb-2">
             <div>
-              <b className="text-sm text-stone-900 dark:text-stone-100">On leave — {leaveDate}</b>
-              <p className="text-xs text-stone-500 mt-0.5">
-                Teachers marked here are never suggested as substitutes. Tap Needs cover if their periods must be covered.
+              <h3 className="text-sm font-bold text-[#1C1D1A] dark:text-[#ECEBE6] tabular-nums">
+                On leave · {leaveDate}
+              </h3>
+              <p className="text-xs text-[#5C5B55] dark:text-[#A6A59D] mt-0.5">
+                Staff toggled on leave are excluded from substitute recommendations.
               </p>
             </div>
             {onLeaveAll.length > longLeavesOnDate.length && (
               <button
                 type="button"
-                onClick={() => {
-                  if (!confirm('Clear all short leaves for this date?')) return;
-                  setLeavesForDate(leaveDate, []);
-                }}
-                className="text-xs font-bold text-rose-600 hover:underline shrink-0"
+                onClick={() =>
+                  setConfirmState({
+                    isOpen: true,
+                    options: {
+                      title: 'Clear Short Leaves?',
+                      message: `Remove all short-leave marks for ${leaveDate}?`,
+                      danger: true,
+                      confirmText: 'Clear All'
+                    },
+                    action: () => {
+                      setLeavesForDate(leaveDate, []);
+                      toast.info('Short leaves cleared');
+                    }
+                  })
+                }
+                className="min-h-[44px] px-2 text-xs font-semibold text-[#991B1B] dark:text-[#F87171] hover:underline shrink-0"
               >
                 Clear all
               </button>
             )}
           </div>
-          <div className="divide-y divide-stone-100 dark:divide-stone-800/60">
+          <div className="divide-y divide-[#EFECE5] dark:divide-[#242722]">
             {data.teachers.map(t => {
               const isLong = longLeavesOnDate.some(ll => ll.teacher === t);
               const isShort = onLeaveAll.includes(t) && !isLong;
@@ -664,16 +719,20 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
               return (
                 <div key={t} className="flex items-center gap-3 py-2.5">
                   <div className="flex-1 min-w-0">
-                    <div className="text-[13px] font-bold text-stone-900 dark:text-stone-100 truncate">{t}</div>
-                    <div className="text-[11px] text-stone-500 truncate">
-                      {infoLine(t) || 'No group set'}
-                      {inList ? ' · in absent list' : ''}
-                      {isLong ? ' · long leave' : ''}
+                    <div className="text-sm font-semibold text-[#1C1D1A] dark:text-[#ECEBE6] truncate">{t}</div>
+                    <div className="text-xs text-[#5C5B55] dark:text-[#A6A59D] truncate">
+                      {[infoLine(t) || 'No group', inList ? 'in absent board' : '', isLong ? 'long leave' : '']
+                        .filter(Boolean)
+                        .join(' · ')}
                     </div>
                   </div>
                   {onLeave && !inList && teachesToday && (
-                    <button type="button" onClick={() => addAbsent(t)} className="text-xs font-bold text-emerald-800 dark:text-emerald-400 px-1">
-                      Needs cover
+                    <button
+                      type="button"
+                      onClick={() => addAbsent(t)}
+                      className="min-h-[44px] px-2.5 text-xs font-semibold text-[#1B4D3E] dark:text-[#6BB68E] hover:underline"
+                    >
+                      Add to board
                     </button>
                   )}
                   <button
@@ -683,11 +742,19 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
                     aria-label={`On leave: ${t}`}
                     disabled={isLong}
                     onClick={() => handleToggleShortLeave(t, !isShort)}
-                    className={`relative w-11 h-6 rounded-full shrink-0 transition ${
-                      onLeave ? 'bg-emerald-700' : 'bg-stone-300 dark:bg-stone-700'
-                    } ${isLong ? 'opacity-60 cursor-not-allowed' : ''}`}
+                    className={`min-h-[44px] px-1 flex items-center shrink-0 ${isLong ? 'opacity-50 cursor-not-allowed' : ''}`}
                   >
-                    <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-all ${onLeave ? 'left-5.5' : 'left-0.5'}`} />
+                    <span
+                      className={`relative inline-block w-11 h-6 rounded-full transition-colors ${
+                        onLeave ? 'bg-[#1B4D3E] dark:bg-[#4E9670]' : 'bg-[#D6D3CB] dark:bg-[#3A3E36]'
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-all ${
+                          onLeave ? 'left-[22px]' : 'left-0.5'
+                        }`}
+                      />
+                    </span>
                   </button>
                 </div>
               );
@@ -695,11 +762,15 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
           </div>
         </div>
       ) : (
-        <div className={`${CARD} p-4`}>
+        <div className={`${CARD} p-4 sm:p-5`}>
           <div className="flex items-center justify-between gap-2 mb-3">
             <div>
-              <b className="text-sm text-stone-900 dark:text-stone-100">Long-term leaves ({data.longLeaves.length})</b>
-              <p className="text-xs text-stone-500">Staff on extended medical, pilgrimage, or duty leave</p>
+              <h3 className="text-sm font-bold text-[#1C1D1A] dark:text-[#ECEBE6] tabular-nums">
+                Long-term leaves · {data.longLeaves.length}
+              </h3>
+              <p className="text-xs text-[#5C5B55] dark:text-[#A6A59D]">
+                Extended medical, pilgrimage, or official duty leave
+              </p>
             </div>
             <button
               type="button"
@@ -709,13 +780,13 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
               }}
               className={BTN_SOFT}
             >
-              <Plus className="w-3.5 h-3.5" />
+              <Plus className="w-4 h-4" />
               <span>{showLongLeaveForm ? 'Close' : 'Add'}</span>
             </button>
           </div>
 
           {showLongLeaveForm && (
-            <div className="p-4 bg-stone-50 dark:bg-stone-950/60 rounded-2xl border border-stone-200 dark:border-stone-800 mb-4 space-y-3">
+            <div className="pt-3 pb-4 mb-3 border-y border-[#E2DFD7] dark:border-[#2D302A] space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className={LABEL}>Teacher</label>
@@ -725,19 +796,23 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
                 </div>
                 <div>
                   <label className={LABEL}>Reason (optional)</label>
-                  <input type="text" value={llReason} onChange={e => setLlReason(e.target.value)} placeholder="e.g. Medical / Hajj / Training" className={INPUT} />
+                  <input type="text" value={llReason} onChange={e => setLlReason(e.target.value)} placeholder="e.g. Medical / Training" className={INPUT} />
                 </div>
                 <div>
                   <label className={LABEL}>From date *</label>
                   <input type="date" value={llFrom} onChange={e => setLlFrom(e.target.value)} className={INPUT} />
                 </div>
                 <div>
-                  <label className={LABEL}>To date (empty if open-ended)</label>
+                  <label className={LABEL}>To date (optional)</label>
                   <input type="date" value={llTo} onChange={e => setLlTo(e.target.value)} className={INPUT} />
                 </div>
               </div>
               <div className="flex gap-2">
-                <button type="button" onClick={handleSaveLongLeave} className="px-4 py-2 bg-emerald-800 hover:bg-emerald-900 text-white rounded-xl text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={handleSaveLongLeave}
+                  className="min-h-[44px] px-4 bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] text-white dark:text-[#0B1610] rounded-xl text-xs font-semibold"
+                >
                   {editingLongLeaveId ? 'Update leave' : 'Save leave'}
                 </button>
                 <button
@@ -746,7 +821,7 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
                     setShowLongLeaveForm(false);
                     setEditingLongLeaveId(null);
                   }}
-                  className="px-4 py-2 bg-stone-200 dark:bg-stone-800 text-stone-700 dark:text-stone-300 rounded-xl text-xs font-bold"
+                  className={BTN_SOFT}
                 >
                   Cancel
                 </button>
@@ -755,9 +830,9 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
           )}
 
           {data.longLeaves.length === 0 ? (
-            <div className="text-xs text-stone-400 italic py-2">No long-term leaves active.</div>
+            <div className="text-sm text-[#7C7A72] py-3">No long-term leaves recorded.</div>
           ) : (
-            <div className="divide-y divide-stone-100 dark:divide-stone-800/60">
+            <div className="divide-y divide-[#EFECE5] dark:divide-[#242722]">
               {data.longLeaves.map(ll => {
                 const activeNow = leaveDate >= ll.from && (!ll.to || leaveDate <= ll.to);
                 const inList = absent.includes(ll.teacher);
@@ -765,17 +840,27 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
                 return (
                   <div key={ll.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
                     <div className="min-w-0">
-                      <div className="font-bold text-stone-900 dark:text-stone-100 truncate">{ll.teacher}</div>
-                      <div className="text-stone-500">
+                      <div className="text-sm font-semibold text-[#1C1D1A] dark:text-[#ECEBE6] truncate">
+                        {ll.teacher}
+                        {activeNow && (
+                          <span className="text-xs font-semibold text-[#1B4D3E] dark:text-[#6BB68E] ml-2">
+                            · Active
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-[#5C5B55] dark:text-[#A6A59D] tabular-nums">
                         {ll.from} → {ll.to || 'open-ended'}
-                        {ll.reason && <span className="text-emerald-700 dark:text-emerald-400 font-semibold"> ({ll.reason})</span>}
+                        {ll.reason && ` · ${ll.reason}`}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      {activeNow && <Tag>Active</Tag>}
+                    <div className="flex items-center gap-0.5 shrink-0">
                       {activeNow && !inList && teachesToday && (
-                        <button type="button" onClick={() => addAbsent(ll.teacher)} className="text-xs font-bold text-emerald-800 dark:text-emerald-400 px-1">
-                          Needs cover
+                        <button
+                          type="button"
+                          onClick={() => addAbsent(ll.teacher)}
+                          className="min-h-[44px] px-2 text-xs font-semibold text-[#1B4D3E] dark:text-[#6BB68E]"
+                        >
+                          Add to board
                         </button>
                       )}
                       <button
@@ -789,12 +874,17 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
                           setLlReason(ll.reason);
                           setShowLongLeaveForm(true);
                         }}
-                        className="p-1.5 text-stone-500 hover:text-stone-800"
+                        className="min-h-[44px] min-w-[44px] flex items-center justify-center text-[#5C5B55] dark:text-[#A6A59D] hover:bg-[#F6F5F1] dark:hover:bg-[#222520] rounded-xl"
                       >
-                        <Pencil className="w-3.5 h-3.5" />
+                        <Pencil className="w-4 h-4" />
                       </button>
-                      <button type="button" aria-label="Remove leave" onClick={() => handleRemoveLongLeave(ll.id)} className="p-1.5 text-rose-600 hover:text-rose-800">
-                        <Trash2 className="w-3.5 h-3.5" />
+                      <button
+                        type="button"
+                        aria-label="Remove leave"
+                        onClick={() => handleRemoveLongLeave(ll.id)}
+                        className="min-h-[44px] min-w-[44px] flex items-center justify-center text-[#991B1B] dark:text-[#F87171] hover:bg-[#FDF2F2] dark:hover:bg-[#2A1818] rounded-xl"
+                      >
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
                   </div>
@@ -808,52 +898,60 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
   );
 
   const renderDetails = () => {
-    if (!absent.length) return <div className={`${CARD} p-5 text-xs text-stone-500`}>Add an absent teacher first.</div>;
+    if (!absent.length) {
+      return <div className={`${CARD} p-6 text-sm text-[#7C7A72] text-center`}>Add an absent teacher first.</div>;
+    }
     return (
       <div className="space-y-4">
         {absent.map(a => (
           <div key={a} className={`${CARD} overflow-hidden`}>
-            <div className="p-4 border-b border-stone-200 dark:border-stone-800 bg-stone-50/50 dark:bg-stone-800/30">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-stone-800 dark:text-stone-200">Coverage details: {a}</h3>
-              <p className="text-[11px] text-stone-500">Best by workload, best by group, and everyone free, ignoring picks already made.</p>
+            <div className="px-4 py-3.5 border-b border-[#E2DFD7] dark:border-[#2D302A]">
+              <h3 className="text-sm font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">Coverage details · {a}</h3>
+              <p className="text-xs text-[#5C5B55] dark:text-[#A6A59D]">
+                Workload recommendation, matching group/grade, and all free teachers per period.
+              </p>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse">
-                <thead className="bg-stone-100 dark:bg-stone-800 border-b border-stone-200 dark:border-stone-800">
+                <thead className="bg-[#EFECE5] dark:bg-[#222520] border-b border-[#E2DFD7] dark:border-[#2D302A]">
                   <tr>
-                    <th className="py-3 px-3.5 font-bold text-stone-700 dark:text-stone-300 w-36">Period</th>
-                    {showWorkloadCol && <th className="py-3 px-3.5 font-bold text-stone-700 dark:text-stone-300 w-44">Recommended (workload)</th>}
-                    {showGroupCol && <th className="py-3 px-3.5 font-bold text-stone-700 dark:text-stone-300 w-52">By group (1–4 match)</th>}
-                    <th className="py-3 px-3.5 font-bold text-stone-700 dark:text-stone-300">Free staff</th>
+                    <th className="py-3 px-4 font-bold text-[#5C5B55] dark:text-[#A6A59D] w-36">Period</th>
+                    {showWorkloadCol && <th className="py-3 px-4 font-bold text-[#5C5B55] dark:text-[#A6A59D] w-44">Recommended</th>}
+                    {showGroupCol && <th className="py-3 px-4 font-bold text-[#5C5B55] dark:text-[#A6A59D] w-52">By group (1–4)</th>}
+                    <th className="py-3 px-4 font-bold text-[#5C5B55] dark:text-[#A6A59D]">Free staff</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-stone-100 dark:divide-stone-800/60">
+                <tbody className="divide-y divide-[#EFECE5] dark:divide-[#242722]">
                   {periodsNeedingCover(data, a, dayIdx).map(pi => {
                     const free = candidatesFor({ ...baseArgs, absentTeacher: a, pi, assigned: {} }).filter(c => c.available);
                     const byLoad = [...free].sort((x, y) => x.load - y.load || x.teacher.localeCompare(y.teacher));
                     const byGroup = [...free].sort((x, y) => x.tier - y.tier || x.load - y.load || x.teacher.localeCompare(y.teacher)).slice(0, 4);
                     return (
                       <tr key={pi}>
-                        <td className="py-3 px-3.5 font-bold align-top">
-                          <div className="text-stone-900 dark:text-stone-100">Period {data.periods[pi]}</div>
-                          <div className="text-[11px] text-stone-500 font-semibold mt-0.5">{teachingAt(data, a, pi, dayIdx).join(', ')}</div>
+                        <td className="py-3 px-4 align-top tabular-nums">
+                          <div className="font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">Period {data.periods[pi]}</div>
+                          <div className="text-xs text-[#5C5B55] dark:text-[#A6A59D] mt-0.5">{teachingAt(data, a, pi, dayIdx).join(', ')}</div>
                         </td>
                         {showWorkloadCol && (
-                          <td className="py-3 px-3.5 align-top font-bold text-emerald-800 dark:text-emerald-400">
+                          <td className="py-3 px-4 align-top font-semibold text-[#1B4D3E] dark:text-[#6BB68E] tabular-nums">
                             {byLoad[0] ? `${byLoad[0].teacher} (${fmtLoad(byLoad[0].load)})` : 'No free teacher'}
                           </td>
                         )}
                         {showGroupCol && (
-                          <td className="py-3 px-3.5 align-top">
-                            {byGroup.length === 0 ? <span className="text-stone-400">—</span> : byGroup.map((c, i) => (
-                              <div key={c.teacher} className="text-[11px] leading-tight mb-1">
-                                <span className="font-bold text-stone-900 dark:text-stone-100">{i + 1}. {c.teacher}</span>
-                                <span className="text-stone-400 ml-1">({infoLine(c.teacher) || 'No group'})</span>
-                              </div>
-                            ))}
+                          <td className="py-3 px-4 align-top space-y-1">
+                            {byGroup.length === 0 ? (
+                              <span className="text-[#7C7A72]">—</span>
+                            ) : (
+                              byGroup.map((c, i) => (
+                                <div key={c.teacher} className="leading-snug">
+                                  <span className="font-semibold text-[#1C1D1A] dark:text-[#ECEBE6]">{i + 1}. {c.teacher}</span>
+                                  <span className="text-[#7C7A72] ml-1">({infoLine(c.teacher) || 'No group'})</span>
+                                </div>
+                              ))
+                            )}
                           </td>
                         )}
-                        <td className="py-3 px-3.5 align-top text-[11px] text-stone-600 dark:text-stone-400 leading-normal">
+                        <td className="py-3 px-4 align-top text-[#5C5B55] dark:text-[#A6A59D] leading-relaxed tabular-nums">
                           {byLoad.map(c => `${c.teacher} (${fmtLoad(c.load)})`).join(', ') || 'No teachers available'}
                         </td>
                       </tr>
@@ -868,7 +966,6 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
     );
   };
 
-  /* ---------- pick sheet ---------- */
   const renderPickSheet = () => {
     if (!pick) return null;
     const { abs, pi } = pick;
@@ -880,13 +977,13 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
     const close = () => setPick(null);
     return (
       <Sheet title={`Cover P${data.periods[pi]} for ${abs}`} subtitle={teachingAt(data, abs, pi, dayIdx).join(', ')} onClose={close}>
-        <SearchBox value={pickSearch} onChange={setPickSearch} placeholder="Search teacher" />
-        <div className="flex-1 overflow-y-auto p-2 divide-y divide-stone-100 dark:divide-stone-800/60">
+        <SearchBox value={pickSearch} onChange={setPickSearch} placeholder="Search teacher..." />
+        <div className="flex-1 overflow-y-auto p-2 divide-y divide-[#EFECE5] dark:divide-[#242722]">
           {cur && (
             <button
               type="button"
               onClick={() => { setCover(abs, pi, null); close(); }}
-              className="w-full min-h-[48px] px-4 py-3 text-left text-sm font-bold text-rose-600 rounded-xl hover:bg-rose-50 dark:hover:bg-rose-950/30"
+              className="w-full min-h-[48px] px-4 py-2.5 text-left text-sm font-semibold text-[#991B1B] dark:text-[#F87171] rounded-xl hover:bg-[#FDF2F2] dark:hover:bg-[#2A1818]"
             >
               Remove {cur}
             </button>
@@ -895,34 +992,40 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
             const reason = c.busyWith
               ? `Teaching ${c.busyWith}`
               : c.takenFor
-              ? `Already covering for ${c.takenFor} this period`
-              : `${c.coversToday ? `Already covering ${c.coversToday} today` : 'Free'} · load ${fmtLoad(c.load)}`;
+                ? `Covering for ${c.takenFor}`
+                : `${c.coversToday ? `${c.coversToday} covers today` : 'Free'} · load ${fmtLoad(c.load)}`;
+            const hint = candidateHintText(c, c.teacher === bestTeacher);
+            const selected = c.teacher === cur;
             return (
               <button
                 key={c.teacher}
                 type="button"
                 disabled={!c.available}
                 onClick={() => { setCover(abs, pi, c.teacher); close(); }}
-                className={`w-full min-h-[52px] px-4 py-2.5 flex items-center gap-2 text-left rounded-xl transition ${
+                className={`w-full min-h-[52px] px-3.5 py-2.5 flex items-center justify-between gap-2 text-left rounded-xl transition-colors ${
                   !c.available
                     ? 'opacity-45 cursor-not-allowed'
-                    : c.teacher === cur
-                    ? 'bg-emerald-700 text-white'
-                    : 'hover:bg-stone-200/60 dark:hover:bg-stone-800/60'
+                    : selected
+                      ? 'bg-[#1B4D3E] dark:bg-[#4E9670] text-white dark:text-[#0B1610]'
+                      : 'hover:bg-[#F6F5F1] dark:hover:bg-[#222520]'
                 }`}
               >
                 <div className="flex-1 min-w-0">
-                  <div className="text-sm font-bold truncate">{c.teacher}</div>
-                  <div className={`text-[11px] truncate ${c.teacher === cur ? 'text-emerald-100' : 'text-stone-500'}`}>
-                    {infoLine(c.teacher) || 'No group'} · {reason}
+                  <div className="text-sm font-semibold truncate">{c.teacher}</div>
+                  <div className={`text-xs truncate tabular-nums ${selected ? 'opacity-85' : 'text-[#5C5B55] dark:text-[#A6A59D]'}`}>
+                    {[infoLine(c.teacher) || 'No group', reason].join(' · ')}
                   </div>
                 </div>
-                <div className="flex flex-col items-end gap-1 shrink-0">{renderTags(c, c.teacher === bestTeacher)}</div>
-                {c.teacher === cur && <Check className="w-4 h-4 shrink-0" />}
+                {hint && (
+                  <span className={`text-xs font-semibold shrink-0 tabular-nums ${selected ? 'opacity-90' : 'text-[#1B4D3E] dark:text-[#6BB68E]'}`}>
+                    {hint}
+                  </span>
+                )}
+                {selected && <Check className="w-4 h-4 shrink-0" />}
               </button>
             );
           })}
-          {shown.length === 0 && <div className="p-8 text-center text-sm text-stone-400">No matching teachers.</div>}
+          {shown.length === 0 && <div className="p-8 text-center text-sm text-[#7C7A72]">No matching teachers.</div>}
         </div>
       </Sheet>
     );
@@ -934,8 +1037,8 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
     const list = data.teachers.filter(t => !absent.includes(t) && (!q || t.toLowerCase().includes(q)));
     return (
       <Sheet title="Who is absent?" onClose={() => setAddOpen(false)} closeLabel="Done">
-        <SearchBox value={addSearch} onChange={setAddSearch} placeholder="Search teacher" />
-        <div className="flex-1 overflow-y-auto p-2 divide-y divide-stone-100 dark:divide-stone-800/60">
+        <SearchBox value={addSearch} onChange={setAddSearch} placeholder="Search teacher..." />
+        <div className="flex-1 overflow-y-auto p-2 divide-y divide-[#EFECE5] dark:divide-[#242722]">
           {list.map(t => {
             const n = periodsNeedingCover(data, t, dayIdx).length;
             return (
@@ -943,94 +1046,123 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
                 key={t}
                 type="button"
                 onClick={() => addAbsent(t)}
-                className="w-full min-h-[52px] px-4 py-2.5 flex items-center gap-2 text-left rounded-xl hover:bg-stone-200/60 dark:hover:bg-stone-800/60"
+                className="w-full min-h-[52px] px-3.5 py-2.5 flex items-center justify-between gap-2 text-left rounded-xl hover:bg-[#F6F5F1] dark:hover:bg-[#222520]"
               >
                 <div className="flex-1 min-w-0">
-                  <div className="text-sm font-bold text-stone-900 dark:text-stone-100 truncate">{t}</div>
-                  <div className="text-[11px] text-stone-500 truncate">
-                    {infoLine(t) || 'No group'} · {n ? `${n} period${n > 1 ? 's' : ''} this day` : 'no periods this day'}
+                  <div className="text-sm font-semibold text-[#1C1D1A] dark:text-[#ECEBE6] truncate">{t}</div>
+                  <div className="text-xs text-[#5C5B55] dark:text-[#A6A59D] truncate tabular-nums">
+                    {infoLine(t) || 'No group'} · {n ? `${n} period${n > 1 ? 's' : ''} today` : 'No periods today'}
                   </div>
                 </div>
-                {onLeaveAll.includes(t) && <Tag warn>On leave</Tag>}
+                {onLeaveAll.includes(t) && (
+                  <span className="text-xs font-semibold text-[#92400E] dark:text-[#FBBF24] shrink-0">On leave</span>
+                )}
               </button>
             );
           })}
-          {list.length === 0 && <div className="p-8 text-center text-sm text-stone-400">No more teachers to add.</div>}
+          {list.length === 0 && <div className="p-8 text-center text-sm text-[#7C7A72]">No more teachers to add.</div>}
         </div>
       </Sheet>
     );
   };
 
-  /* ============================== RENDER ============================== */
   return (
     <div className="space-y-4">
-      <div className={`${CARD} p-5`}>
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-stone-200 dark:border-stone-800">
+      <div className={`${CARD} p-4 sm:p-5`}>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#E2DFD7] dark:border-[#2D302A]">
           <div>
-            <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-400">Absence &amp; Cover Planning</span>
-            <h2 className="text-lg font-black text-stone-900 dark:text-stone-100 tracking-tight">Substitute Board</h2>
+            <h2 className="text-base sm:text-lg font-bold text-[#1C1D1A] dark:text-[#ECEBE6] tracking-tight">
+              Substitute Board
+            </h2>
+            <p className="text-xs text-[#5C5B55] dark:text-[#A6A59D] mt-0.5 tabular-nums">
+              {DAY_NAMES[dayIdx] ? `${DAY_NAMES[dayIdx]} · ` : ''}{leaveDate} · {absent.length} absent
+            </p>
           </div>
+
           <div className="flex items-center gap-2 flex-wrap">
-            <button type="button" onClick={handlePrint} className="px-3.5 py-2 bg-emerald-800 hover:bg-emerald-900 text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center gap-1.5">
-              <Printer className="w-3.5 h-3.5" />
+            <button
+              type="button"
+              onClick={handlePrint}
+              className="min-h-[44px] px-4 bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] dark:hover:bg-[#5CA880] text-white dark:text-[#0B1610] rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5"
+            >
+              <Printer className="w-4 h-4" />
               <span>Print</span>
             </button>
-            <button type="button" onClick={handleExportImage} disabled={isExporting} className={BTN_SOFT} title="Download PNG">
-              <Download className="w-3.5 h-3.5" />
+            <button type="button" onClick={() => handleExportImage(false)} disabled={isExporting} className={BTN_SOFT}>
+              <Download className="w-4 h-4" />
               <span>{isExporting ? '…' : 'PNG'}</span>
             </button>
-            <button type="button" onClick={handleExportImage} disabled={isExporting} className={BTN_SOFT} title="Share via WhatsApp / Android">
-              <Share2 className="w-3.5 h-3.5" />
+            <button type="button" onClick={() => handleExportImage(true)} disabled={isExporting} className={BTN_SOFT}>
+              <Share2 className="w-4 h-4" />
               <span>Share</span>
             </button>
           </div>
         </div>
 
-        <div className="mt-4">
-          <label className={LABEL}>Absence date</label>
-          <input
-            type="date"
-            value={leaveDate}
-            onChange={e => {
-              setLeaveDate(e.target.value);
-              updateData(prev => ({ ...prev, leaveDate: e.target.value }));
-            }}
-            className={INPUT}
-          />
-        </div>
+        <div className="mt-4 grid grid-cols-1 md:grid-cols-12 gap-4">
+          <div className="md:col-span-4">
+            <label className={LABEL}>Absence date</label>
+            <input
+              type="date"
+              value={leaveDate}
+              onChange={e => {
+                setLeaveDate(e.target.value);
+                updateData(prev => ({ ...prev, leaveDate: e.target.value }));
+              }}
+              className={INPUT}
+            />
+          </div>
 
-        <div className="mt-4">
-          <label className={LABEL}>Absent teachers</label>
-          <div className="flex flex-wrap gap-2">
-            {absent.map(a => (
-              <span key={a} className="inline-flex items-center gap-1.5 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 rounded-full pl-3 pr-1.5 py-1 text-[13px] font-bold">
-                {a}
-                <button
-                  type="button"
-                  aria-label={`Remove ${a}`}
-                  onClick={() => {
-                    if (doneCount(a) > 0 && !confirm(`Remove ${a}? Their ${doneCount(a)} saved cover pick(s) will be cleared.`)) return;
-                    removeAbsent(a);
-                  }}
-                  className="w-5 h-5 grid place-items-center rounded-full bg-black/10 dark:bg-white/10"
+          <div className="md:col-span-8">
+            <label className={LABEL}>Absent teachers</label>
+            <div className="flex flex-wrap gap-2">
+              {absent.map(a => (
+                <span
+                  key={a}
+                  className="inline-flex items-center gap-1.5 bg-[#E6F0EC] dark:bg-[#192C23] text-[#1B4D3E] dark:text-[#6BB68E] border border-[#C6DDD3] dark:border-[#264234] rounded-xl pl-3 pr-1 min-h-[44px] text-sm font-semibold"
                 >
-                  <X className="w-3 h-3" />
-                </button>
-              </span>
-            ))}
-            <button
-              type="button"
-              onClick={() => { setAddSearch(''); setAddOpen(true); }}
-              className="px-3 py-1 rounded-full border border-dashed border-emerald-700 text-emerald-800 dark:text-emerald-400 text-[13px] font-bold"
-            >
-              + Add teacher
-            </button>
+                  <span>{a}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${a}`}
+                    onClick={() => {
+                      if (doneCount(a) > 0) {
+                        setConfirmState({
+                          isOpen: true,
+                          options: {
+                            title: `Remove ${a}?`,
+                            message: `Their ${doneCount(a)} saved substitute pick(s) for ${leaveDate} will be cleared.`,
+                            danger: true,
+                            confirmText: 'Remove'
+                          },
+                          action: () => removeAbsent(a)
+                        });
+                      } else {
+                        removeAbsent(a);
+                      }
+                    }}
+                    className="min-h-[36px] min-w-[36px] grid place-items-center rounded-lg hover:bg-black/10 dark:hover:bg-white/10"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </span>
+              ))}
+              <button
+                type="button"
+                onClick={() => { setAddSearch(''); setAddOpen(true); }}
+                className="min-h-[44px] px-3.5 rounded-xl border border-dashed border-[#1B4D3E] dark:border-[#4E9670] text-[#1B4D3E] dark:text-[#6BB68E] text-sm font-semibold hover:bg-[#E6F0EC]/50 dark:hover:bg-[#192C23]/50 transition-colors"
+              >
+                + Add teacher
+              </button>
+            </div>
           </div>
         </div>
 
-        <details className="mt-4 group">
-          <summary className="cursor-pointer text-[13px] font-bold text-stone-800 dark:text-stone-200">Suggestion rules</summary>
-          <div className="mt-2 space-y-2">
+        <details className="mt-4 pt-3 border-t border-[#E2DFD7] dark:border-[#2D302A]">
+          <summary className="cursor-pointer min-h-[40px] flex items-center text-xs font-semibold text-[#5C5B55] dark:text-[#A6A59D]">
+            Recommendation rules
+          </summary>
+          <div className="mt-1 space-y-1">
             <RuleCheck checked={showWorkloadCol} label="Prefer lowest workload" onChange={v => updateData(prev => ({ ...prev, substituteRecommendWorkload: v }))} />
             <RuleCheck checked={showGroupCol} label="Prefer same group & grade" onChange={v => updateData(prev => ({ ...prev, substituteRecommendGroup: v }))} />
             <RuleCheck checked={!!data.substituteIncludeNonTeaching} label="Include non-teaching staff (Principal, Head, etc.)" onChange={v => updateData(prev => ({ ...prev, substituteIncludeNonTeaching: v }))} />
@@ -1038,13 +1170,14 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
         </details>
 
         {!isDayInWeek && (
-          <div className="mt-3 p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 rounded-xl text-xs text-amber-900 dark:text-amber-200 font-medium">
+          <div className="mt-3 p-3 bg-[#FEF9EB] dark:bg-[#292214] border border-[#FDE68A] dark:border-[#6B4B16] rounded-xl text-xs text-[#92400E] dark:text-[#FBBF24] font-medium">
             This date falls outside the school week. Showing an empty schedule.
           </div>
         )}
       </div>
 
-      <div role="tablist" aria-label="Substitute sections" className="grid grid-cols-5 gap-1 p-1 bg-stone-200/70 dark:bg-stone-800 rounded-2xl">
+      {/* Sub-tabs */}
+      <div role="tablist" aria-label="Substitute sections" className="grid grid-cols-5 gap-1 p-1 bg-[#EFECE5] dark:bg-[#222520] rounded-xl border border-[#E2DFD7] dark:border-[#2D302A]">
         {TABS.map(t => (
           <button
             key={t.id}
@@ -1052,10 +1185,10 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
             role="tab"
             aria-selected={tab === t.id}
             onClick={() => setTab(t.id)}
-            className={`min-h-[38px] px-1 rounded-xl text-xs font-bold transition ${
+            className={`min-h-[44px] px-1 rounded-lg text-xs font-semibold transition-colors ${
               tab === t.id
-                ? 'bg-emerald-800 dark:bg-emerald-700 text-white shadow-xs'
-                : 'text-stone-600 dark:text-stone-300 hover:bg-white/70 dark:hover:bg-stone-700'
+                ? 'bg-white dark:bg-[#1A1C19] text-[#1B4D3E] dark:text-[#6BB68E] shadow-xs'
+                : 'text-[#5C5B55] dark:text-[#A6A59D] hover:text-[#1C1D1A] dark:hover:text-[#ECEBE6]'
             }`}
           >
             {t.label}
@@ -1071,26 +1204,23 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
 
       {renderPickSheet()}
       {renderAddSheet()}
+
+      <ConfirmModal
+        isOpen={confirmState.isOpen}
+        options={confirmState.options}
+        onConfirm={() => {
+          confirmState.action?.();
+          setConfirmState(prev => ({ ...prev, isOpen: false }));
+        }}
+        onCancel={() => setConfirmState(prev => ({ ...prev, isOpen: false }))}
+      />
     </div>
   );
 };
 
-/* ============================== small components ============================== */
-const Tag: React.FC<{ warn?: boolean; children: React.ReactNode }> = ({ warn, children }) => (
-  <span
-    className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full whitespace-nowrap ${
-      warn
-        ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
-        : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
-    }`}
-  >
-    {children}
-  </span>
-);
-
 const RuleCheck: React.FC<{ checked: boolean; label: string; onChange: (v: boolean) => void }> = ({ checked, label, onChange }) => (
-  <label className="flex items-center gap-2 text-xs font-semibold text-stone-700 dark:text-stone-300 cursor-pointer">
-    <input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)} className="rounded text-emerald-800 focus:ring-emerald-700" />
+  <label className="min-h-[40px] flex items-center gap-2.5 text-xs font-medium text-[#1C1D1A] dark:text-[#ECEBE6] cursor-pointer">
+    <input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)} className="w-4 h-4 rounded accent-[#1B4D3E]" />
     <span>{label}</span>
   </label>
 );
@@ -1102,44 +1232,51 @@ const Sheet: React.FC<{
   onClose: () => void;
   children: React.ReactNode;
 }> = ({ title, subtitle, closeLabel, onClose, children }) => {
-  // Phone Back button closes this sheet (it is only mounted while open)
   useBackClose(true, onClose);
-  return (
-  <div className="fixed inset-0 z-50 flex items-end sm:items-center sm:justify-center bg-black/60 backdrop-blur-xs" onClick={onClose}>
-    <div
-      role="dialog"
-      aria-label={title}
-      className="w-full sm:max-w-md max-h-[85vh] sm:max-h-[80vh] flex flex-col bg-stone-50 dark:bg-stone-900 rounded-t-3xl sm:rounded-3xl shadow-2xl border border-stone-200 dark:border-stone-800 overflow-hidden"
-      onClick={e => e.stopPropagation()}
-    >
-      <div className="sm:hidden pt-3 pb-1 flex justify-center">
-        <div className="w-12 h-1.5 bg-stone-300 dark:bg-stone-700 rounded-full" />
-      </div>
-      <div className="flex items-center justify-between gap-3 px-5 py-3 border-b border-stone-200 dark:border-stone-800">
-        <div className="min-w-0">
-          <h3 className="text-base font-bold text-stone-900 dark:text-stone-100 truncate">{title}</h3>
-          {subtitle && <div className="text-[11px] text-stone-500 truncate">{subtitle}</div>}
+  if (typeof document === 'undefined') return null;
+  return createPortal(
+    <div className="fixed inset-0 z-[105] flex items-end sm:items-center sm:justify-center bg-black/50 backdrop-blur-[2px]" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className="w-full sm:max-w-md max-h-[85vh] sm:max-h-[80vh] flex flex-col bg-white dark:bg-[#1A1C19] rounded-t-2xl sm:rounded-2xl shadow-2xl border-t sm:border border-[#E2DFD7] dark:border-[#2D302A] overflow-hidden pb-safe"
+        onClick={e => e.stopPropagation()}
+      >
+        <div className="sm:hidden pt-2.5 pb-1 flex justify-center">
+          <div className="w-10 h-1 bg-[#D6D3CB] dark:bg-[#3A3E36] rounded-full" />
         </div>
-        <button type="button" onClick={onClose} className="px-2 py-1 -mr-2 text-sm font-bold text-emerald-800 dark:text-emerald-400 rounded-lg" aria-label="Close">
-          {closeLabel || 'Close'}
-        </button>
+        <div className="flex items-center justify-between gap-3 px-5 py-3 border-b border-[#E2DFD7] dark:border-[#2D302A]">
+          <div className="min-w-0">
+            <h3 className="text-base font-bold text-[#1C1D1A] dark:text-[#ECEBE6] truncate">{title}</h3>
+            {subtitle && <div className="text-xs text-[#5C5B55] dark:text-[#A6A59D] truncate">{subtitle}</div>}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-[44px] px-3 -mr-2 text-sm font-semibold text-[#1B4D3E] dark:text-[#6BB68E] rounded-xl"
+            aria-label="Close"
+          >
+            {closeLabel || 'Close'}
+          </button>
+        </div>
+        {children}
       </div>
-      {children}
-    </div>
-  </div>
+    </div>,
+    document.body
   );
 };
 
 const SearchBox: React.FC<{ value: string; onChange: (v: string) => void; placeholder: string }> = ({ value, onChange, placeholder }) => (
-  <div className="px-4 py-2.5 border-b border-stone-200 dark:border-stone-800">
+  <div className="px-4 py-2.5 border-b border-[#E2DFD7] dark:border-[#2D302A]">
     <div className="relative flex items-center">
-      <Search className="w-4 h-4 absolute left-3.5 text-stone-400 pointer-events-none" />
+      <Search className="w-4 h-4 absolute left-3.5 text-[#7C7A72] pointer-events-none" />
       <input
         type="text"
         value={value}
         onChange={e => onChange(e.target.value)}
         placeholder={placeholder}
-        className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-hidden focus:ring-2 focus:ring-emerald-600"
+        className="w-full min-h-[44px] pl-10 pr-4 bg-[#F6F5F1] dark:bg-[#111210] border border-[#E2DFD7] dark:border-[#2D302A] rounded-xl text-sm text-[#1C1D1A] dark:text-[#ECEBE6] placeholder:text-[#7C7A72] focus:outline-hidden focus:ring-2 focus:ring-[#1B4D3E] dark:focus:ring-[#4E9670]"
       />
     </div>
   </div>

@@ -9,12 +9,13 @@ interface ErrorBoundaryState {
   hasError: boolean;
   error: Error | null;
   errorInfo: React.ErrorInfo | null;
+  notice: string | null;
 }
 
 export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
   constructor(props: ErrorBoundaryProps) {
     super(props);
-    this.state = { hasError: false, error: null, errorInfo: null };
+    this.state = { hasError: false, error: null, errorInfo: null, notice: null };
   }
 
   static getDerivedStateFromError(error: Error): Partial<ErrorBoundaryState> {
@@ -22,7 +23,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
-    console.error("App crashed:", error, errorInfo);
+    console.error('App crashed:', error, errorInfo);
     this.setState({ errorInfo });
   }
 
@@ -35,16 +36,16 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       const raw = localStorage.getItem('universalTimetable');
       const scenarios = localStorage.getItem('utScenarios') || '{}';
       const payload = {
-        app: "TimetableGrid",
+        app: 'TimetableGrid',
         version: 4,
         exportedAt: new Date().toISOString(),
         emergencyBackup: true,
         data: raw ? JSON.parse(raw) : null,
         scenarios: JSON.parse(scenarios)
       };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'text/plain' });
       const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
-      const fileName = `timetablegrid-emergency-backup-${stamp}.json`;
+      const fileName = `timetablegrid-emergency-backup-${stamp}.txt`;
 
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -53,9 +54,10 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+      this.setState({ notice: `Emergency backup downloaded (${fileName}).` });
     } catch (e) {
-      alert("Could not create backup: " + (e as Error).message);
+      this.setState({ notice: `Could not create backup: ${(e as Error).message}` });
     }
   };
 
@@ -63,21 +65,21 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     const err = this.state.error;
     const info = this.state.errorInfo;
     const text = [
-      "TimetableGrid Error Report",
-      "=====================",
-      "Time: " + new Date().toISOString(),
-      "Message: " + (err?.message || "unknown"),
-      "Stack: " + (err?.stack || "n/a"),
-      "Component Stack: " + (info?.componentStack || "n/a")
-    ].join("\n");
+      'TimetableGrid Error Report',
+      '=====================',
+      'Time: ' + new Date().toISOString(),
+      'Message: ' + (err?.message || 'unknown'),
+      'Stack: ' + (err?.stack || 'n/a'),
+      'Component Stack: ' + (info?.componentStack || 'n/a')
+    ].join('\n');
 
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(
-        () => alert("Error details copied to clipboard."),
-        () => alert("Could not copy. Please screenshot instead.")
+        () => this.setState({ notice: 'Error details copied to clipboard.' }),
+        () => this.setState({ notice: 'Could not copy automatically. Please screenshot this screen.' })
       );
     } else {
-      alert("Clipboard not available. Please screenshot this screen.");
+      this.setState({ notice: 'Clipboard unavailable. Please screenshot this screen.' });
     }
   };
 
@@ -87,37 +89,39 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     }
 
     const err = this.state.error;
-    const stack = err?.stack ? String(err.stack).split("\n").slice(0, 6).join("\n") : "No stack trace.";
+    const stack = err?.stack ? String(err.stack).split('\n').slice(0, 6).join('\n') : 'No stack trace.';
 
     return (
-      <div className="min-h-screen flex items-center justify-center p-4 bg-stone-100 dark:bg-stone-950">
-        <div className="w-full max-w-md bg-white dark:bg-stone-900 rounded-3xl p-6 shadow-2xl border border-stone-200 dark:border-stone-800">
-          <div className="flex justify-center mb-4">
-            <div className="p-3 bg-rose-100 dark:bg-rose-950/60 rounded-2xl">
-              <AlertTriangle className="w-8 h-8 text-rose-600" />
-            </div>
+      <div className="min-h-screen flex items-center justify-center p-4 bg-[#F6F5F1] dark:bg-[#111210]">
+        <div className="w-full max-w-md bg-white dark:bg-[#1A1C19] rounded-2xl p-6 shadow-xl border border-[#E2DFD7] dark:border-[#2D302A]">
+          <div className="flex items-center gap-3 mb-3">
+            <AlertTriangle className="w-6 h-6 text-[#991B1B] dark:text-[#F87171] shrink-0" />
+            <h2 className="text-lg font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">
+              Something went wrong
+            </h2>
           </div>
 
-          <h2 className="text-lg font-bold text-center text-stone-900 dark:text-stone-100 mb-2">
-            Something went wrong
-          </h2>
-
-          <p className="text-xs text-stone-600 dark:text-stone-400 text-center leading-relaxed mb-4">
-            TimetableGrid hit an unexpected error. Your saved data is still on this device —
-            download an emergency backup before reloading if you want to be extra safe.
+          <p className="text-sm text-[#5C5B55] dark:text-[#A6A59D] leading-relaxed mb-4">
+            TimetableGrid hit an unexpected error. Your saved data is still on this device — download an emergency backup before reloading if needed.
           </p>
 
-          <div className="mb-4 p-3 bg-stone-50 dark:bg-stone-950 rounded-xl border border-stone-200 dark:border-stone-800">
-            <div className="text-[10px] font-bold text-stone-500 uppercase tracking-wider mb-1">
+          {this.state.notice && (
+            <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-[#E6F0EC] dark:bg-[#192C23] text-[#1B4D3E] dark:text-[#6BB68E] text-xs font-semibold">
+              {this.state.notice}
+            </div>
+          )}
+
+          <div className="mb-4 p-3 bg-[#F6F5F1] dark:bg-[#111210] rounded-xl border border-[#E2DFD7] dark:border-[#2D302A]">
+            <div className="text-[11px] font-semibold text-[#7C7A72] uppercase tracking-wider mb-1">
               Error Message
             </div>
-            <div className="text-xs font-mono text-rose-700 dark:text-rose-300 break-all mb-2">
-              {err?.message || "Unknown error"}
+            <div className="text-xs font-mono text-[#991B1B] dark:text-[#FCA5A5] break-all mb-2">
+              {err?.message || 'Unknown error'}
             </div>
-            <div className="text-[10px] font-bold text-stone-500 uppercase tracking-wider mb-1">
+            <div className="text-[11px] font-semibold text-[#7C7A72] uppercase tracking-wider mb-1">
               Stack (first lines)
             </div>
-            <pre className="text-[10px] font-mono text-stone-600 dark:text-stone-400 whitespace-pre-wrap break-all max-h-32 overflow-auto">
+            <pre className="text-[11px] font-mono text-[#5C5B55] dark:text-[#A6A59D] whitespace-pre-wrap break-all max-h-32 overflow-auto">
               {stack}
             </pre>
           </div>
@@ -126,16 +130,16 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             <button
               type="button"
               onClick={this.handleEmergencyBackup}
-              className="w-full min-h-[44px] px-4 py-2.5 bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-2"
+              className="w-full min-h-[44px] px-4 bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] dark:hover:bg-[#5CA880] text-white dark:text-[#0B1610] font-semibold text-sm rounded-xl transition-colors flex items-center justify-center gap-2"
             >
               <Download className="w-4 h-4" />
-              <span>Download Emergency Backup</span>
+              <span>Download Emergency Backup (.txt)</span>
             </button>
 
             <button
               type="button"
               onClick={this.handleReload}
-              className="w-full min-h-[44px] px-4 py-2.5 bg-white dark:bg-stone-800 hover:bg-stone-50 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 font-bold text-xs rounded-xl border border-stone-300 dark:border-stone-700 transition flex items-center justify-center gap-2"
+              className="w-full min-h-[44px] px-4 bg-white dark:bg-[#222520] hover:bg-[#F6F5F1] dark:hover:bg-[#2B2E28] text-[#1C1D1A] dark:text-[#ECEBE6] font-semibold text-sm rounded-xl border border-[#E2DFD7] dark:border-[#2D302A] transition-colors flex items-center justify-center gap-2"
             >
               <RefreshCw className="w-4 h-4" />
               <span>Reload App</span>
@@ -144,7 +148,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             <button
               type="button"
               onClick={this.handleCopyError}
-              className="w-full min-h-[40px] px-4 py-2 bg-transparent hover:bg-stone-100 dark:hover:bg-stone-800 text-stone-500 dark:text-stone-400 font-semibold text-[11px] rounded-xl transition"
+              className="w-full min-h-[44px] px-4 bg-transparent hover:bg-[#F6F5F1] dark:hover:bg-[#222520] text-[#5C5B55] dark:text-[#A6A59D] font-semibold text-xs rounded-xl transition-colors"
             >
               Copy error details
             </button>

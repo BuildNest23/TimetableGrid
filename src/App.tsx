@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { TimetableProvider, useTimetable } from './context/TimetableContext';
+import { ToastProvider } from './context/ToastContext';
+import { ShareProvider } from './context/ShareContext';
 import { ActiveTab } from './types/timetable';
 import { useScrollRestore } from './hooks/usePersistentState';
 import { initBackNav, pushTabEntry } from './utils/backStack';
@@ -24,7 +26,7 @@ const TAB_TITLES: Record<ActiveTab, string> = {
   freestaff: 'Free Staff',
   roster: 'Teachers Roster',
   settings: 'School Setup',
-  master: 'Teachers, Classes & Subjects',
+  master: 'Master Data',
   printstudio: 'Print Studio'
 };
 
@@ -76,13 +78,6 @@ const AppContent: React.FC = () => {
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
         return;
       }
-      if (e.key === 'Escape') {
-               const fs = document.getElementById('fullscreenModal');
-               if (fs && fs.classList.contains('show')) { fs.classList.remove('show'); return; }
-               const more = document.getElementById('moreSheet');
-               if (more && more.classList.contains('show')) { more.classList.remove('show'); return; }
-               return;
-             }
       const ctrl = e.ctrlKey || e.metaKey;
       if (!ctrl) return;
 
@@ -101,37 +96,39 @@ const AppContent: React.FC = () => {
   }, [undo, redo]);
 
   return (
-    <div className="min-h-screen flex flex-col bg-stone-100 dark:bg-stone-950 text-stone-900 dark:text-stone-100 transition-colors duration-200">
-      <TopAppBar
-        onOpenHelp={() => setIsHelpOpen(true)}
-        activeViewTitle={TAB_TITLES[activeTab] || "Timetable"}
-      />
-
+    <div className="min-h-screen flex bg-[#F6F5F1] dark:bg-[#111210] text-[#1C1D1A] dark:text-[#ECEBE6] transition-colors duration-200">
       <BottomNavBar currentTab={activeTab} onSelectTab={handleSelectTab} />
 
-      <main className="flex-1 max-w-7xl w-full mx-auto p-3.5 sm:p-6 pb-24 lg:pb-12">
-        <ErrorBoundary>
-          {activeTab === 'dashboard' && <DashboardView onNavigate={handleSelectTab} />}
-          {activeTab === 'editor' && (
-            <TimetableEditorView
-              initialJump={editorJump}
-              onJumpHandled={() => setEditorJump(undefined)}
-            />
-          )}
-          {activeTab === 'views' && <ViewTimetablesView />}
-          {(activeTab === 'substitute' || activeTab === 'freestaff' || activeTab === 'roster') && (
-            <StaffHubView
-              view={activeTab}
-              onSelectView={handleSelectTab}
-              initialTeacher={substituteTeacher}
-              onTeacherHandled={() => setSubstituteTeacher(undefined)}
-            />
-          )}
-          {activeTab === 'settings' && <SchoolSetupView onNavigate={handleSelectTab} />}
-          {activeTab === 'master' && <MasterDataView />}
-          {activeTab === 'printstudio' && <PrintStudioView />}
-        </ErrorBoundary>
-      </main>
+      <div className="flex-1 flex flex-col min-w-0 lg:pl-[248px]">
+        <TopAppBar
+          onOpenHelp={() => setIsHelpOpen(true)}
+          activeViewTitle={TAB_TITLES[activeTab] || 'Timetable'}
+        />
+
+        <main className="flex-1 w-full max-w-[1440px] mx-auto px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-[84px] lg:pb-12">
+          <ErrorBoundary>
+            {activeTab === 'dashboard' && <DashboardView onNavigate={handleSelectTab} />}
+            {activeTab === 'editor' && (
+              <TimetableEditorView
+                initialJump={editorJump}
+                onJumpHandled={() => setEditorJump(undefined)}
+              />
+            )}
+            {activeTab === 'views' && <ViewTimetablesView />}
+            {(activeTab === 'substitute' || activeTab === 'freestaff' || activeTab === 'roster') && (
+              <StaffHubView
+                view={activeTab}
+                onSelectView={handleSelectTab}
+                initialTeacher={substituteTeacher}
+                onTeacherHandled={() => setSubstituteTeacher(undefined)}
+              />
+            )}
+            {activeTab === 'settings' && <SchoolSetupView onNavigate={handleSelectTab} />}
+            {activeTab === 'master' && <MasterDataView />}
+            {activeTab === 'printstudio' && <PrintStudioView />}
+          </ErrorBoundary>
+        </main>
+      </div>
 
       <HelpModal isOpen={isHelpOpen} onClose={() => setIsHelpOpen(false)} />
 
@@ -143,9 +140,13 @@ const AppContent: React.FC = () => {
 export default function App() {
   return (
     <ErrorBoundary>
-      <TimetableProvider>
-        <AppContent />
-      </TimetableProvider>
+      <ToastProvider>
+        <ShareProvider>
+          <TimetableProvider>
+            <AppContent />
+          </TimetableProvider>
+        </ShareProvider>
+      </ToastProvider>
     </ErrorBoundary>
   );
 }

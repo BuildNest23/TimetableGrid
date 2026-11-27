@@ -19,11 +19,6 @@ const SEGMENTS: { id: HubView; label: string }[] = [
   { id: 'roster', label: 'Teachers Roster' }
 ];
 
-/**
- * One tab, three views: Substitute, Free Staff and Teachers Roster.
- * The active view is still tracked by App as the current tab id, so existing
- * navigation (for example "open roster" from the dashboard) keeps working.
- */
 export const StaffHubView: React.FC<StaffHubViewProps> = ({
   view,
   onSelectView,
@@ -35,7 +30,7 @@ export const StaffHubView: React.FC<StaffHubViewProps> = ({
       <div
         role="tablist"
         aria-label="Staff views"
-        className="grid grid-cols-3 gap-1 p-1 bg-stone-200/70 dark:bg-stone-800 rounded-2xl"
+        className="grid grid-cols-3 gap-1 p-1 bg-[#EFECE5] dark:bg-[#222520] rounded-xl border border-[#E2DFD7] dark:border-[#2D302A] sm:max-w-lg"
       >
         {SEGMENTS.map(s => {
           const active = view === s.id;
@@ -46,10 +41,10 @@ export const StaffHubView: React.FC<StaffHubViewProps> = ({
               role="tab"
               aria-selected={active}
               onClick={() => onSelectView(s.id)}
-              className={`min-h-[40px] px-2 py-2 rounded-xl text-xs font-bold leading-tight transition ${
+              className={`min-h-[44px] px-2.5 rounded-lg text-xs sm:text-sm font-semibold leading-tight transition-colors ${
                 active
-                  ? 'bg-emerald-800 dark:bg-emerald-700 text-white shadow-xs'
-                  : 'text-stone-600 dark:text-stone-300 hover:bg-white/70 dark:hover:bg-stone-700'
+                  ? 'bg-white dark:bg-[#1A1C19] text-[#1B4D3E] dark:text-[#6BB68E] shadow-xs'
+                  : 'text-[#5C5B55] dark:text-[#A6A59D] hover:text-[#1C1D1A] dark:hover:text-[#ECEBE6]'
               }`}
             >
               {s.label}

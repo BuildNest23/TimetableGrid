@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { useBackClose } from '../hooks/useBackClose';
 import { X, BookOpen, Layers, CheckCircle2, FileSpreadsheet, Printer, Smartphone } from 'lucide-react';
 
@@ -9,117 +10,111 @@ interface HelpModalProps {
 
 export const HelpModal: React.FC<HelpModalProps> = ({ isOpen, onClose }) => {
   useBackClose(isOpen, onClose);
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150">
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[105] flex items-end sm:items-center justify-center sm:p-5 bg-black/50 backdrop-blur-[2px]"
+      onClick={onClose}
+    >
       <div
-        className="w-full max-w-2xl max-h-[85vh] flex flex-col bg-white dark:bg-stone-900 rounded-3xl shadow-2xl border border-stone-200 dark:border-stone-800 overflow-hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-label="TimetableGrid Guide"
+        className="w-full sm:max-w-2xl max-h-[88vh] flex flex-col bg-white dark:bg-[#1A1C19] rounded-t-2xl sm:rounded-2xl shadow-2xl border-t sm:border border-[#E2DFD7] dark:border-[#2D302A] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-stone-200 dark:border-stone-800 bg-stone-50/70 dark:bg-stone-900/70">
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#E2DFD7] dark:border-[#2D302A]">
           <div className="flex items-center gap-2.5">
-            <div className="p-2 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 rounded-xl">
-              <BookOpen className="w-5 h-5" />
-            </div>
+            <BookOpen className="w-5 h-5 text-[#1B4D3E] dark:text-[#6BB68E] shrink-0" />
             <div>
-              <h2 className="text-base font-bold text-stone-900 dark:text-stone-100">
+              <h2 className="text-base font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">
                 TimetableGrid Guide
               </h2>
-              <p className="text-xs text-stone-500">Universal School Timetable Manual</p>
+              <p className="text-xs text-[#7C7A72] dark:text-[#82817A]">Offline School Scheduling Manual</p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-2 -mr-2 text-stone-500 hover:text-stone-800 dark:hover:text-stone-200 rounded-full active:bg-stone-200 dark:active:bg-stone-800 transition"
+            aria-label="Close guide"
+            className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center text-[#5C5B55] hover:text-[#1C1D1A] dark:text-[#A6A59D] dark:hover:text-[#ECEBE6] rounded-xl transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6 text-sm text-stone-700 dark:text-stone-300 leading-relaxed">
-          {/* Quick Start */}
+        <div className="flex-1 overflow-y-auto px-5 py-5 space-y-6 text-sm text-[#5C5B55] dark:text-[#A6A59D] leading-relaxed">
           <section>
-            <h3 className="text-sm font-bold text-emerald-800 dark:text-emerald-400 uppercase tracking-wider mb-2 flex items-center gap-2">
+            <h3 className="text-xs font-bold text-[#1B4D3E] dark:text-[#6BB68E] uppercase tracking-[0.06em] mb-2.5 flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4" /> 1. Quick Start Workflow
             </h3>
-            <ol className="list-decimal pl-5 space-y-1.5 font-medium text-xs sm:text-sm">
-              <li><b>School Setup:</b> Configure your school name, session, number of periods, days per week, and break after period.</li>
-              <li><b>Teachers, Classes & Subjects:</b> Add teachers, assign their Groups (Science/Arts/IT) and Grades (SST/EST/PST).</li>
-              <li><b>Timetable Editor:</b> Assign subjects and teachers to each class in Fast Add or Grid mode.</li>
-              <li><b>View Timetables:</b> Inspect Whole School, Class-wise, or Teacher-wise sheets.</li>
-              <li><b>Print & Export:</b> Print A4 landscape sheets or download multi-tab Excel workbooks.</li>
+            <ol className="list-decimal pl-5 space-y-1.5 text-sm text-[#1C1D1A] dark:text-[#ECEBE6]">
+              <li><strong>School Setup:</strong> Configure your school name, session, period count, days per week, and break timing.</li>
+              <li><strong>Master Data:</strong> Add teachers (with Group/Grade/Designation), subjects, and classes.</li>
+              <li><strong>Timetable Editor:</strong> Assign periods using Fast Edit or click any cell in Full Grid View for quick editing.</li>
+              <li><strong>View Timetables:</strong> Inspect Whole School, Class-wise, or Teacher-wise schedules and export PNG cards.</li>
+              <li><strong>Print Studio:</strong> Preview A4 landscape layouts, adjust font scale, or export multi-tab Excel workbooks.</li>
             </ol>
           </section>
 
-          {/* 2nd Subject Mode */}
-          <section className="p-4 bg-stone-100 dark:bg-stone-800/60 rounded-2xl border border-stone-200 dark:border-stone-700/60">
-            <h3 className="text-sm font-bold text-stone-900 dark:text-stone-100 mb-2 flex items-center gap-2">
-              <Layers className="w-4 h-4 text-emerald-600" /> 2. 2nd Subject Slots (Dual Courses)
+          <section className="pt-5 border-t border-[#E2DFD7] dark:border-[#2D302A]">
+            <h3 className="text-xs font-bold text-[#1B4D3E] dark:text-[#6BB68E] uppercase tracking-[0.06em] mb-2 flex items-center gap-2">
+              <Layers className="w-4 h-4" /> 2. 2nd Subject Slots (Dual Courses)
             </h3>
-            <p className="text-xs text-stone-600 dark:text-stone-400 mb-2">
+            <p className="text-xs mb-2">
               When a single period divides students or rotates across days:
             </p>
-            <ul className="list-disc pl-5 space-y-1 text-xs text-stone-600 dark:text-stone-300">
-              <li><b>Parallel:</b> Biology and Computer Science taught simultaneously in separate labs.</li>
-              <li><b>Rotation:</b> IST on Mon–Wed, Drawing on Thu–Fri. Select the specific days for the 2nd subject.</li>
-              <li><b>Same Teacher:</b> One teacher teaching two integrated subjects without double-counting weekly load.</li>
+            <ul className="list-disc pl-5 space-y-1 text-sm text-[#1C1D1A] dark:text-[#ECEBE6]">
+              <li><strong>Parallel:</strong> Two subjects taught simultaneously (e.g., Biology and Computer Science in separate labs).</li>
+              <li><strong>Rotation:</strong> Subject 1 on standard days, Subject 2 on selected weekdays.</li>
+              <li><strong>Same Teacher:</strong> One teacher handling two combined subjects without double-counting weekly load.</li>
             </ul>
           </section>
 
-          {/* Substitute Engine */}
-          <section>
-            <h3 className="text-sm font-bold text-emerald-800 dark:text-emerald-400 uppercase tracking-wider mb-2 flex items-center gap-2">
-              <Smartphone className="w-4 h-4" /> 3. Substitute Teacher Recommendations
+          <section className="pt-5 border-t border-[#E2DFD7] dark:border-[#2D302A]">
+            <h3 className="text-xs font-bold text-[#1B4D3E] dark:text-[#6BB68E] uppercase tracking-[0.06em] mb-2 flex items-center gap-2">
+              <Smartphone className="w-4 h-4" /> 3. Substitute Recommendations
             </h3>
-            <p className="text-xs text-stone-600 dark:text-stone-400">
-              The Substitute Board provides 4 columns:
-              <br />
-              <b>1. Period Info:</b> The class and subject the absent teacher was scheduled to teach.
-              <br />
-              <b>2. Recommended:</b> Workload-balanced best substitute (lowest weekly load).
-              <br />
-              <b>3. By Group (1–4):</b> Teachers with matching grade & group (e.g., SST Science for SST Science).
-              <br />
-              <b>4. Free Teachers:</b> Complete list of all staff free during that period.
+            <p className="text-sm text-[#1C1D1A] dark:text-[#ECEBE6] leading-relaxed">
+              Mark absent staff for any date to see workload-balanced recommendations, matching Group/Grade suggestions, and all available free teachers per period.
             </p>
           </section>
 
-          {/* Excel & Print */}
-          <section className="grid sm:grid-cols-2 gap-3">
-            <div className="p-3.5 bg-stone-50 dark:bg-stone-800/40 rounded-xl border border-stone-200 dark:border-stone-800">
-              <div className="flex items-center gap-2 font-bold text-xs text-stone-900 dark:text-stone-100 mb-1">
-                <FileSpreadsheet className="w-4 h-4 text-emerald-600" /> Excel (.xlsx) Export
+          <section className="pt-5 border-t border-[#E2DFD7] dark:border-[#2D302A] grid sm:grid-cols-2 gap-4">
+            <div>
+              <div className="flex items-center gap-2 font-bold text-sm text-[#1C1D1A] dark:text-[#ECEBE6] mb-1">
+                <FileSpreadsheet className="w-4 h-4 text-[#1B4D3E] dark:text-[#6BB68E]" /> Excel (.xlsx) Export
               </div>
-              <p className="text-xs text-stone-500">
-                Downloads a real multi-tab Excel file with Whole School, All Teachers, Class cards, and Timings. Fully offline.
+              <p className="text-xs">
+                Generates a multi-sheet Excel workbook with Whole School, All Teachers, Class cards, and Timings fully offline.
               </p>
             </div>
-            <div className="p-3.5 bg-stone-50 dark:bg-stone-800/40 rounded-xl border border-stone-200 dark:border-stone-800">
-              <div className="flex items-center gap-2 font-bold text-xs text-stone-900 dark:text-stone-100 mb-1">
-                <Printer className="w-4 h-4 text-emerald-600" /> Cut-Out Teacher Grids
+            <div>
+              <div className="flex items-center gap-2 font-bold text-sm text-[#1C1D1A] dark:text-[#ECEBE6] mb-1">
+                <Printer className="w-4 h-4 text-[#1B4D3E] dark:text-[#6BB68E]" /> Cut-Out Teacher Grids
               </div>
-              <p className="text-xs text-stone-500">
-                Print 4×2, 3×2, or 2×2 teacher timetable strips on A4 with cut-lines ready for distribution.
+              <p className="text-xs">
+                Print 4×2, 3×2, or 2×2 teacher strips on A4 with clean cut-lines ready for staff distribution.
               </p>
             </div>
           </section>
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-3.5 bg-stone-50 dark:bg-stone-900 border-t border-stone-200 dark:border-stone-800 flex justify-end">
+        <div className="px-5 py-3.5 border-t border-[#E2DFD7] dark:border-[#2D302A] flex justify-end pb-safe">
           <button
             type="button"
             onClick={onClose}
-            className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-xl shadow-xs transition"
+            className="min-h-[44px] px-6 bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] dark:hover:bg-[#5CA880] text-white dark:text-[#0B1610] font-semibold text-sm rounded-xl transition-colors"
           >
             Got it
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

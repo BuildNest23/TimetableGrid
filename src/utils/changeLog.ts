@@ -210,7 +210,7 @@ function classRows(pc: ClassItem, nc: ClassItem, periods: number[]): ChangeRow[]
 
 /** Builds the readable "what changed" description for one patch. */
 export function describeChange(
-  prev: TimetableData,
+  _prev: TimetableData,
   next: TimetableData,
   patch: Patch,
   meta?: { tag?: string; where?: string }

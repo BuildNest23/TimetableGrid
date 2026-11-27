@@ -63,9 +63,17 @@ interface TimetableContextType {
   getLongLeavesForDate: (dateKey: string) => LongLeave[];
   markConflictIntentional: (period: number, teacher: string, classes: string[], days: number[]) => void;
   removeConflictException: (index: number) => void;
-  cascadeTeacherRename: (oldName: string, newName: string) => void;
+  cascadeTeacherRename: (
+    oldName: string,
+    newName: string,
+    extraInfo?: { qual: string; rank: string; desig: string }
+  ) => void;
   cascadeSubjectRename: (oldName: string, newName: string) => void;
-  cascadeClassRename: (oldName: string, newName: string) => void;
+  cascadeClassRename: (
+    oldName: string,
+    newName: string,
+    extraMeta?: { incharge?: string; section?: string }
+  ) => void;
   saveScenario: (name: string) => void;
   loadScenario: (name: string) => boolean;
   deleteScenario: (name: string) => void;
@@ -211,6 +219,7 @@ export function getTeacherPeriodsForDay(data: TimetableData, teacher: string, da
 }
 
 export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const corruptRecoveredRef = useRef(false);
   const [data, setData] = useState<TimetableData>(() => {
     try {
       const stored = localStorage.getItem(STORAGE_KEY);
@@ -222,9 +231,7 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (raw) localStorage.setItem('utCorruptBackup', raw);
-        setTimeout(() => {
-          alert('Your saved data was corrupted and has been backed up to "utCorruptBackup" in localStorage. Starting fresh.');
-        }, 500);
+        corruptRecoveredRef.current = true;
       } catch {}
     }
     return EMPTY_TIMETABLE_DATA;
@@ -248,7 +255,11 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setHist(kept);
   }, []);
   const [savedFlash, setSavedFlash] = useState(false);
-  const [storageNotice, setStorageNotice] = useState<string | null>(null);
+  const [storageNotice, setStorageNotice] = useState<string | null>(() =>
+    corruptRecoveredRef.current
+      ? 'Saved data was corrupted and backed up to "utCorruptBackup". Starting fresh.'
+      : null
+  );
 
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
@@ -594,7 +605,11 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     });
   }, [updateData]);
 
-  const cascadeTeacherRename = useCallback((oldName: string, newName: string) => {
+  const cascadeTeacherRename = useCallback((
+    oldName: string,
+    newName: string,
+    extraInfo?: { qual: string; rank: string; desig: string }
+  ) => {
     if (!oldName || oldName === newName) return;
     const lower = newName.toLowerCase();
     // Refuse to merge into an existing teacher
@@ -640,7 +655,10 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       });
 
       const nextInfo = { ...prev.teacherInfo };
-      if (nextInfo[oldName]) {
+      if (extraInfo) {
+        delete nextInfo[oldName];
+        nextInfo[newName] = extraInfo;
+      } else if (nextInfo[oldName]) {
         nextInfo[newName] = nextInfo[oldName];
         delete nextInfo[oldName];
       }
@@ -676,11 +694,18 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     });
   }, [updateData]);
 
-  const cascadeClassRename = useCallback((oldName: string, newName: string) => {
+  const cascadeClassRename = useCallback((
+    oldName: string,
+    newName: string,
+    extraMeta?: { incharge?: string; section?: string }
+  ) => {
     if (!oldName || oldName === newName) return;
     updateData(prev => {
       const nextClasses = prev.classes.map(c => {
-        return c[0] === oldName ? [newName, c[1], c[2], c[3], c[4], c[5]] : c;
+        if (c[0] !== oldName) return c;
+        const nextIncharge = extraMeta && extraMeta.incharge !== undefined ? extraMeta.incharge : c[1];
+        const nextSection = extraMeta && extraMeta.section !== undefined ? extraMeta.section : c[2];
+        return [newName, nextIncharge, nextSection, c[3], c[4], c[5]];
       }) as typeof prev.classes;
       const nextExceptions = (prev.conflictExceptions || []).map(ex => ({
         ...ex,

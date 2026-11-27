@@ -1,9 +1,9 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useTimetable, TimetableIssue } from '../context/TimetableContext';
+import { useToast } from '../context/ToastContext';
+import { useShare, triggerBlobDownload } from '../context/ShareContext';
 import { ConfirmModal, ConfirmDialogOptions } from '../components/ConfirmModal';
-import { ActiveTab, PeriodTime } from '../types/timetable';
-import { uiConfirm } from '../utils/uiConfirm';
-import { DAY_NAMES } from '../types/timetable';
+import { ActiveTab, PeriodTime, DAY_NAMES } from '../types/timetable';
 import {
   Settings,
   Clock,
@@ -17,7 +17,9 @@ import {
   ChevronDown,
   ArrowRight,
   Share2,
-  Database
+  Database,
+  RotateCcw,
+  Trash2
 } from 'lucide-react';
 
 interface SchoolSetupViewProps {
@@ -28,8 +30,6 @@ interface SchoolSetupViewProps {
    TIME FORMATTING HELPERS
    ============================================================ */
 
-// Parse "H:MM" or "H:MM AM/PM" into { hour, minute, suffix | null }.
-// Returns null if not parseable.
 function parseTimeInput(raw: string): { hour: number; minute: number; suffix: 'AM' | 'PM' | null } | null {
   const s = String(raw || '').trim().toUpperCase();
   if (!s) return null;
@@ -42,13 +42,8 @@ function parseTimeInput(raw: string): { hour: number; minute: number; suffix: 'A
   return { hour, minute, suffix };
 }
 
-/* ============================================================
-   TIME HELPERS (minutes-from-midnight model)
-   ============================================================ */
-
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
-// minutes -> "08:15 AM" (the format stored in the timetable data)
 function minToStr(m: number): string {
   const total = ((Math.round(m) % 1440) + 1440) % 1440;
   const h = Math.floor(total / 60);
@@ -57,37 +52,34 @@ function minToStr(m: number): string {
   return `${pad2(h % 12 || 12)}:${pad2(mm)} ${suffix}`;
 }
 
-// minutes -> "HH:MM" (value for <input type="time">)
 function minToInput(m: number | null): string {
   if (m == null) return '';
   const total = ((Math.round(m) % 1440) + 1440) % 1440;
   return `${pad2(Math.floor(total / 60))}:${pad2(total % 60)}`;
 }
 
-// "HH:MM" from <input type="time"> -> minutes
 function inputToMin(v: string): number | null {
   const m = String(v || '').match(/^(\d{1,2}):(\d{2})/);
   if (!m) return null;
   return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
 }
 
-// Stored string ("08:15 AM", "1:15 PM", or legacy "8:15") -> minutes
 function strToMin(raw?: string): number | null {
   const p = parseTimeInput(raw || '');
   if (!p) return null;
   let h = p.hour;
   if (p.suffix === 'PM' && h < 12) h += 12;
   else if (p.suffix === 'AM' && h === 12) h = 0;
-  else if (!p.suffix && h >= 1 && h <= 6) h += 12; // legacy value without AM/PM: 1-6 means afternoon
+  else if (!p.suffix && h >= 1 && h <= 6) h += 12;
   return h * 60 + p.minute;
 }
 
 interface RowOverride { dur: number | null; gap: number | null }
 interface TimeModel {
-  start: number | null; // first period start
-  dur: number;          // first period length (default for the rest)
-  bm: number;           // break length
-  rows: RowOverride[];  // manual overrides per period (null = auto-fill)
+  start: number | null;
+  dur: number;
+  bm: number;
+  rows: RowOverride[];
 }
 interface CalcRow { st: number; en: number; dur: number; gap: number; durManual: boolean; gapManual: boolean; prevEnd: number }
 
@@ -102,7 +94,6 @@ function cloneRows(model: TimeModel, n: number): RowOverride[] {
   return Array.from({ length: n }, (_, i) => ({ ...(model.rows[i] ?? { dur: null, gap: null }) }));
 }
 
-// Work out the model (first start, length, break, manual overrides) from saved times
 function inferModel(times: PeriodTime[], ba: number, n: number): TimeModel {
   const mins = Array.from({ length: n }, (_, i) => ({
     s: strToMin(times[i]?.start),
@@ -156,13 +147,16 @@ function calcModel(model: TimeModel, ba: number, n: number): CalcRow[] {
 }
 
 /* ============================================================
-   SMALL INPUTS
+   SHARED FIELD STYLES
    ============================================================ */
 
-const fieldCls = 'w-full px-2.5 py-2 bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-lg text-xs font-semibold text-stone-900 dark:text-stone-100 dark:[color-scheme:dark]';
-const editedCls = '!border-emerald-600 dark:!border-emerald-500';
+const fieldCls =
+  'w-full min-h-[44px] px-3 py-2 bg-[#F6F5F1] dark:bg-[#222520] border border-[#E2DFD7] dark:border-[#2D302A] rounded-xl text-sm font-medium text-[#1C1D1A] dark:text-[#ECEBE6] placeholder:text-[#7C7A72] dark:placeholder:text-[#82817A] focus:outline-none focus:border-[#1B4D3E] dark:focus:border-[#4E9670] transition-colors dark:[color-scheme:dark]';
+const compactTimeFieldCls =
+  'w-full min-h-[44px] px-2.5 py-2 bg-[#F6F5F1] dark:bg-[#222520] border border-[#E2DFD7] dark:border-[#2D302A] rounded-xl text-xs font-mono font-semibold tabular-nums text-[#1C1D1A] dark:text-[#ECEBE6] focus:outline-none focus:border-[#1B4D3E] dark:focus:border-[#4E9670] transition-colors dark:[color-scheme:dark]';
+const editedCls = '!border-[#1B4D3E] dark:!border-[#4E9670]';
 
-// Number input that only commits on blur / Enter, so typing "25" never flickers through "2"
+// Number input that commits on blur / Enter
 const MinInput: React.FC<{ value: number; onCommit: (v: number) => void; className?: string; min?: number; ariaLabel: string }> = ({ value, onCommit, className = '', min = 0, ariaLabel }) => {
   const [text, setText] = useState(String(value));
   useEffect(() => { setText(String(value)); }, [value]);
@@ -181,21 +175,19 @@ const MinInput: React.FC<{ value: number; onCommit: (v: number) => void; classNa
       onChange={(e) => setText(e.target.value)}
       onBlur={commit}
       onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
-      className={`${fieldCls} text-center ${className}`}
+      className={`${compactTimeFieldCls} text-center ${className}`}
     />
   );
 };
 
 /* ============================================================
-   SCHEDULE EDITOR — one grid (normal days OR the Friday grid)
+   SCHEDULE EDITOR — one grid (normal days OR special day)
    ============================================================ */
 
 interface ScheduleEditorProps {
   periodNums: number[];
   times: PeriodTime[];
-  /** Value of the "Break after" select (0 = none / same as normal) */
   breakAfterValue: number;
-  /** What a break position of 0 means: 0 for normal days, normal break position for Friday */
   zeroMeans: number;
   zeroLabel: string;
   breakLabel: string;
@@ -215,13 +207,12 @@ const ScheduleEditor: React.FC<ScheduleEditorProps> = (p) => {
   const lastSig = useRef(sig);
   const [model, setModel] = useState<TimeModel>(() => inferModel(p.times, ba, n));
 
-  // Times changed from outside (copy button, scenario load…) → rebuild the model
   useEffect(() => {
     if (sig !== lastSig.current) {
       lastSig.current = sig;
       setModel(inferModel(p.times, ba, n));
     }
-  }, [sig]);
+  }, [sig, ba, n, p.times]);
 
   const commit = (next: TimeModel, assembly?: { start: string; end: string }) => {
     setModel(next);
@@ -229,11 +220,9 @@ const ScheduleEditor: React.FC<ScheduleEditorProps> = (p) => {
     const rows = calcModel(next, ba, n);
     const times: PeriodTime[] = rows.map(r => ({ start: minToStr(r.st), end: minToStr(r.en) }));
     lastSig.current = JSON.stringify(times);
-    // times + assembly go out in ONE update, otherwise the second update overwrites the first
     p.onTimesChange(times, assembly);
   };
 
-  // Break position / period count changed → re-flow times (skip the first render)
   const firstRun = useRef(true);
   useEffect(() => {
     if (firstRun.current) { firstRun.current = false; return; }
@@ -303,22 +292,23 @@ const ScheduleEditor: React.FC<ScheduleEditorProps> = (p) => {
     else p.onAssemblyChange(nextAsm);
   };
 
-  const labelCls = 'block text-[11px] font-bold text-stone-500 uppercase tracking-wider mb-1';
-  const boxCls = 'p-3.5 bg-stone-50 dark:bg-stone-950/60 rounded-2xl border border-stone-200 dark:border-stone-800';
+  const labelCls = 'block text-[11px] font-bold text-[#7C7A72] dark:text-[#82817A] uppercase tracking-wider mb-1.5';
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-5 pt-2">
       {/* Assembly */}
-      <div className={boxCls}>
-        <div className="text-xs font-bold text-stone-800 dark:text-stone-200 mb-2">Assembly <span className="font-medium text-stone-500">(optional)</span></div>
-        <div className="grid grid-cols-2 gap-2.5">
+      <div className="pt-4 border-t border-[#E2DFD7] dark:border-[#2D302A]">
+        <div className="text-xs font-bold text-[#1C1D1A] dark:text-[#ECEBE6] mb-2.5">
+          Assembly <span className="font-normal text-[#7C7A72] dark:text-[#82817A]">(optional)</span>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
           <div>
             <label className={labelCls}>Starts</label>
             <input
               type="time"
               value={minToInput(strToMin(p.assembly.start))}
               onChange={(e) => setAssemblyStart(e.target.value)}
-              className={fieldCls}
+              className={compactTimeFieldCls}
             />
           </div>
           <div>
@@ -327,32 +317,32 @@ const ScheduleEditor: React.FC<ScheduleEditorProps> = (p) => {
               type="time"
               value={minToInput(strToMin(p.assembly.end))}
               onChange={(e) => setAssemblyEnd(e.target.value)}
-              className={fieldCls}
+              className={compactTimeFieldCls}
             />
           </div>
         </div>
-        <label className="flex items-start gap-2 mt-2.5 text-xs font-semibold text-stone-700 dark:text-stone-300 cursor-pointer">
+        <label className="min-h-[44px] inline-flex items-center gap-2.5 mt-1 text-xs font-semibold text-[#5C5B55] dark:text-[#A6A59D] cursor-pointer">
           <input
             type="checkbox"
             checked={p.chain}
             onChange={(e) => p.onChainChange(e.target.checked)}
-            className="mt-0.5 rounded text-emerald-800 focus:ring-emerald-700"
+            className="w-4 h-4 accent-[#1B4D3E] dark:accent-[#4E9670] cursor-pointer"
           />
           <span>Period 1 starts when assembly ends</span>
         </label>
       </div>
 
       {/* Quick setup */}
-      <div className={boxCls}>
-        <div className="text-xs font-bold text-stone-800 dark:text-stone-200 mb-2">Quick setup</div>
-        <div className="grid grid-cols-2 gap-2.5">
+      <div className="pt-4 border-t border-[#E2DFD7] dark:border-[#2D302A]">
+        <div className="text-xs font-bold text-[#1C1D1A] dark:text-[#ECEBE6] mb-2.5">Quick Setup</div>
+        <div className="grid grid-cols-2 gap-3">
           <div>
             <label className={labelCls}>First period starts</label>
             <input
               type="time"
               value={minToInput(model.start)}
               onChange={(e) => { const m = inputToMin(e.target.value); if (m != null) setFirst(m); }}
-              className={fieldCls}
+              className={compactTimeFieldCls}
             />
           </div>
           <div>
@@ -364,7 +354,7 @@ const ScheduleEditor: React.FC<ScheduleEditorProps> = (p) => {
             <select
               value={p.breakAfterValue}
               onChange={(e) => p.onBreakAfterChange(Number(e.target.value))}
-              className={fieldCls}
+              className={compactTimeFieldCls}
             >
               <option value="0">{p.zeroLabel}</option>
               {p.periodNums.map(pn => (
@@ -377,20 +367,20 @@ const ScheduleEditor: React.FC<ScheduleEditorProps> = (p) => {
             <MinInput value={model.bm} min={0} ariaLabel="Break length in minutes" onCommit={setBreakLen} />
           </div>
         </div>
-        <p className="text-[11px] text-stone-500 dark:text-stone-400 font-medium mt-2.5 leading-relaxed">
-          Set these four and every period fills in. Change any single time below and the periods after it follow.
+        <p className="text-xs text-[#5C5B55] dark:text-[#A6A59D] mt-2.5 leading-relaxed">
+          Set these four and every period fills automatically. Edit any row below and subsequent periods follow.
         </p>
       </div>
 
       {/* Period grid */}
-      <div className={boxCls}>
-        <div className="text-xs font-bold text-stone-800 dark:text-stone-200 mb-2">Periods</div>
+      <div className="pt-4 border-t border-[#E2DFD7] dark:border-[#2D302A]">
+        <div className="text-xs font-bold text-[#1C1D1A] dark:text-[#ECEBE6] mb-2.5">Periods</div>
         {!hasStart && (
-          <p className="text-[11px] text-amber-700 dark:text-amber-400 font-semibold mb-2">
-            Enter the first period's start time to fill the whole day.
+          <p className="text-xs text-[#92400E] dark:text-[#FBBF24] font-semibold mb-2.5">
+            Enter the first period's start time to auto-fill the schedule.
           </p>
         )}
-        <div className="grid grid-cols-[28px_minmax(0,1fr)_minmax(0,1fr)_56px_22px] gap-1.5 items-center mb-1 text-[10px] font-bold text-stone-400 uppercase tracking-wider">
+        <div className="grid grid-cols-[30px_minmax(0,1fr)_minmax(0,1fr)_60px_36px] gap-1.5 items-center mb-1.5 text-[10px] font-bold text-[#7C7A72] dark:text-[#82817A] uppercase tracking-wider">
           <span />
           <span>Start</span>
           <span>End</span>
@@ -398,75 +388,96 @@ const ScheduleEditor: React.FC<ScheduleEditorProps> = (p) => {
           <span />
         </div>
 
-        {p.periodNums.map((pn, i) => {
-          const r = rows[i];
-          const showGap = !!r && i > 0 && (r.gap > 0 || ba === i || r.gapManual);
-          const isBreak = ba === i;
-          const manualRow = !!r && (r.durManual || (i > 0 && r.gapManual && !isBreak));
-          return (
-            <React.Fragment key={pn}>
-              {showGap && r && (
-                <div className="grid grid-cols-[minmax(0,1fr)_56px_22px] gap-1.5 items-center bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 rounded-lg px-2 py-1 my-1">
-                  <span className="text-[11px] font-bold text-amber-800 dark:text-amber-300 truncate">
-                    {isBreak ? (p.breakLabel || 'Break') : 'Gap'} · {minToStr(r.prevEnd)} → {minToStr(r.st)}
+        <div className="space-y-1.5">
+          {p.periodNums.map((pn, i) => {
+            const r = rows[i];
+            const showGap = !!r && i > 0 && (r.gap > 0 || ba === i || r.gapManual);
+            const isBreak = ba === i;
+            const manualRow = !!r && (r.durManual || (i > 0 && r.gapManual && !isBreak));
+            return (
+              <React.Fragment key={pn}>
+                {showGap && r && (
+                  <div className="grid grid-cols-[minmax(0,1fr)_60px_36px] gap-1.5 items-center bg-[#FEF9EB] dark:bg-[#292214] border border-[#FDE68A] dark:border-[#6B4B16] rounded-xl px-2.5 py-1.5">
+                    <span className="text-xs font-semibold text-[#92400E] dark:text-[#FBBF24] font-mono tabular-nums truncate">
+                      {isBreak ? (p.breakLabel || 'Break') : 'Gap'} · {minToStr(r.prevEnd)} → {minToStr(r.st)}
+                    </span>
+                    <MinInput
+                      value={r.gap}
+                      min={0}
+                      ariaLabel={`${isBreak ? 'Break' : 'Gap'} length in minutes`}
+                      className={r.gapManual && !isBreak ? editedCls : ''}
+                      onCommit={(v) => setRowGap(i, v)}
+                    />
+                    {r.gapManual && !isBreak ? (
+                      <button
+                        type="button"
+                        onClick={() => resetGap(i)}
+                        aria-label="Reset gap to auto"
+                        title="Reset gap to auto"
+                        className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#1B4D3E] dark:text-[#6BB68E] hover:bg-[#E6F0EC] dark:hover:bg-[#192C23] transition-colors cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      </button>
+                    ) : <span />}
+                  </div>
+                )}
+                <div className="grid grid-cols-[30px_minmax(0,1fr)_minmax(0,1fr)_60px_36px] gap-1.5 items-center">
+                  <span className="text-xs font-mono font-bold tabular-nums text-[#1B4D3E] dark:text-[#6BB68E]">
+                    P{pn}
                   </span>
-                  <MinInput
-                    value={r.gap}
-                    min={0}
-                    ariaLabel={`${isBreak ? 'Break' : 'Gap'} length in minutes`}
-                    className={r.gapManual && !isBreak ? editedCls : ''}
-                    onCommit={(v) => setRowGap(i, v)}
+                  <input
+                    type="time"
+                    aria-label={`Period ${pn} start`}
+                    value={minToInput(r ? r.st : null)}
+                    onChange={(e) => { const m = inputToMin(e.target.value); if (m != null) setRowStart(i, m); }}
+                    className={`${compactTimeFieldCls} ${i > 0 && r?.gapManual && !isBreak ? editedCls : ''}`}
                   />
-                  {r.gapManual && !isBreak ? (
-                    <button type="button" onClick={() => resetGap(i)} aria-label="Reset gap to auto" title="Reset gap to auto" className="text-emerald-700 dark:text-emerald-400 text-sm leading-none">↺</button>
+                  <input
+                    type="time"
+                    aria-label={`Period ${pn} end`}
+                    value={minToInput(r ? r.en : null)}
+                    onChange={(e) => { const m = inputToMin(e.target.value); if (m != null) setRowEnd(i, m); }}
+                    className={`${compactTimeFieldCls} ${r?.durManual ? editedCls : ''}`}
+                  />
+                  {r ? (
+                    <MinInput
+                      value={r.dur}
+                      min={1}
+                      ariaLabel={`Period ${pn} length in minutes`}
+                      className={r.durManual ? editedCls : ''}
+                      onCommit={(v) => setRowDur(i, v)}
+                    />
+                  ) : (
+                    <input type="text" disabled aria-label={`Period ${pn} length`} className={`${compactTimeFieldCls} text-center opacity-50`} />
+                  )}
+                  {manualRow ? (
+                    <button
+                      type="button"
+                      onClick={() => resetRow(i)}
+                      aria-label={`Reset period ${pn} to auto`}
+                      title="Reset to auto"
+                      className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#1B4D3E] dark:text-[#6BB68E] hover:bg-[#E6F0EC] dark:hover:bg-[#192C23] transition-colors cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
                   ) : <span />}
                 </div>
-              )}
-              <div className="grid grid-cols-[28px_minmax(0,1fr)_minmax(0,1fr)_56px_22px] gap-1.5 items-center mb-1.5">
-                <span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-400">P{pn}</span>
-                <input
-                  type="time"
-                  aria-label={`Period ${pn} start`}
-                  value={minToInput(r ? r.st : null)}
-                  onChange={(e) => { const m = inputToMin(e.target.value); if (m != null) setRowStart(i, m); }}
-                  className={`${fieldCls} ${i > 0 && r?.gapManual && !isBreak ? editedCls : ''}`}
-                />
-                <input
-                  type="time"
-                  aria-label={`Period ${pn} end`}
-                  value={minToInput(r ? r.en : null)}
-                  onChange={(e) => { const m = inputToMin(e.target.value); if (m != null) setRowEnd(i, m); }}
-                  className={`${fieldCls} ${r?.durManual ? editedCls : ''}`}
-                />
-                {r ? (
-                  <MinInput
-                    value={r.dur}
-                    min={1}
-                    ariaLabel={`Period ${pn} length in minutes`}
-                    className={r.durManual ? editedCls : ''}
-                    onCommit={(v) => setRowDur(i, v)}
-                  />
-                ) : (
-                  <input type="text" disabled aria-label={`Period ${pn} length`} className={`${fieldCls} text-center opacity-50`} />
-                )}
-                {manualRow ? (
-                  <button type="button" onClick={() => resetRow(i)} aria-label={`Reset period ${pn} to auto`} title="Reset to auto" className="text-emerald-700 dark:text-emerald-400 text-sm leading-none">↺</button>
-                ) : <span />}
-              </div>
-            </React.Fragment>
-          );
-        })}
+              </React.Fragment>
+            );
+          })}
+        </div>
 
-        <p className="text-[11px] text-stone-500 dark:text-stone-400 font-medium mt-2 leading-relaxed">
-          Green outline = you changed it. Tap ↺ to hand it back to auto-fill.
-          {rows.length > 0 && <> Day runs <b>{minToStr(rows[0].st)}</b> to <b>{minToStr(rows[rows.length - 1].en)}</b>.</>}
+        <p className="text-xs text-[#5C5B55] dark:text-[#A6A59D] mt-3 leading-relaxed tabular-nums">
+          Green border indicates a manual override; tap reset to restore auto-fill.
+          {rows.length > 0 && (
+            <> Day runs <strong className="font-mono text-[#1C1D1A] dark:text-[#ECEBE6]">{minToStr(rows[0].st)}</strong> to <strong className="font-mono text-[#1C1D1A] dark:text-[#ECEBE6]">{minToStr(rows[rows.length - 1].en)}</strong>.</>
+          )}
         </p>
       </div>
     </div>
   );
 };
 
-// Make sure a times array has exactly one entry per period
 function padTimes(times: PeriodTime[] | undefined, n: number): PeriodTime[] {
   return Array.from({ length: n }, (_, i) => ({
     start: times?.[i]?.start || '',
@@ -487,6 +498,8 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
     importBackupJson,
     collectTimetableIssues
   } = useTimetable();
+  const toast = useToast();
+  const { shareTextFile } = useShare();
 
   const [schoolName, setSchoolName] = useState(data.schoolName);
   const [academicYear, setAcademicYear] = useState(data.academicYear);
@@ -495,19 +508,50 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
   const [daysPerWeek, setDaysPerWeek] = useState(data.daysPerWeek);
   const [breakAfter, setBreakAfter] = useState(data.breakAfter);
 
-  const [timingsTitle, setTimingsTitle] = useState(data.schoolTimingsTitle || "SCHOOL TIMINGS");
-  const [effectiveFrom, setEffectiveFrom] = useState(data.effectiveFromDate || "");
+  const [timingsTitle, setTimingsTitle] = useState(data.schoolTimingsTitle || 'SCHOOL TIMINGS');
+  const [effectiveFrom, setEffectiveFrom] = useState(data.effectiveFromDate || '');
   const [timingTab, setTimingTab] = useState<'normal' | 'friday'>('normal');
 
   const [fridayEnabled, setFridayEnabled] = useState(data.fridayTimings?.enabled || false);
   const [fridayDayIdx, setFridayDayIdx] = useState(data.fridayTimings?.dayIndex ?? 4);
   const [fridayBreakAfter, setFridayBreakAfter] = useState(data.fridayTimings?.breakAfter || 0);
-  const [fridayBreakLabel, setFridayBreakLabel] = useState(data.fridayTimings?.breakLabel || "JUMMA BREAK");
-  const [fridayNote, setFridayNote] = useState(data.fridayTimings?.note || "");
+  const [fridayBreakLabel, setFridayBreakLabel] = useState(data.fridayTimings?.breakLabel || 'JUMMA BREAK');
+  const [fridayNote, setFridayNote] = useState(data.fridayTimings?.note || '');
 
-  const [scenarioNameInput, setScenarioNameInput] = useState("");
-  const [selectedScenario, setSelectedScenario] = useState("");
+  const [scenarioNameInput, setScenarioNameInput] = useState('');
+  const [selectedScenario, setSelectedScenario] = useState('');
   const scenarioNames = getScenarioNames();
+
+  // Sync local form state whenever global data changes externally (Undo/Redo, Import, Scenario Load, Reset)
+  useEffect(() => {
+    setSchoolName(data.schoolName);
+    setAcademicYear(data.academicYear);
+    setPrintNote(data.printNote);
+    setPeriodCount(data.periods.length);
+    setDaysPerWeek(data.daysPerWeek);
+    setBreakAfter(data.breakAfter);
+    setTimingsTitle(data.schoolTimingsTitle || 'SCHOOL TIMINGS');
+    setEffectiveFrom(data.effectiveFromDate || '');
+    setFridayEnabled(data.fridayTimings?.enabled || false);
+    setFridayDayIdx(data.fridayTimings?.dayIndex ?? 4);
+    setFridayBreakAfter(data.fridayTimings?.breakAfter || 0);
+    setFridayBreakLabel(data.fridayTimings?.breakLabel || 'JUMMA BREAK');
+    setFridayNote(data.fridayTimings?.note || '');
+  }, [
+    data.schoolName,
+    data.academicYear,
+    data.printNote,
+    data.periods.length,
+    data.daysPerWeek,
+    data.breakAfter,
+    data.schoolTimingsTitle,
+    data.effectiveFromDate,
+    data.fridayTimings?.enabled,
+    data.fridayTimings?.dayIndex,
+    data.fridayTimings?.breakAfter,
+    data.fridayTimings?.breakLabel,
+    data.fridayTimings?.note
+  ]);
 
   const specialDayName = data.days[fridayDayIdx] || 'Friday';
 
@@ -515,7 +559,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
     updateData(prev => ({ ...prev, autoChainTimes: on }));
   };
 
-  // --- Storage quota indicator ---
+  // Storage quota indicator
   const [storageInfo, setStorageInfo] = useState<{ bytes: number; quotaBytes: number } | null>(null);
 
   const refreshStorageInfo = () => {
@@ -536,11 +580,11 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
     }
   };
 
-  React.useEffect(() => {
+  useEffect(() => {
     refreshStorageInfo();
   }, [data]);
 
-  // --- Timetable validation state ---
+  // Timetable validation state
   const [validationResults, setValidationResults] = useState<TimetableIssue[] | null>(null);
   const [validationOpen, setValidationOpen] = useState<boolean>(false);
 
@@ -550,25 +594,14 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
     action?: (val?: string) => void;
   }>({
     isOpen: false,
-    options: { message: "" }
+    options: { message: '' }
   });
 
   /* ============================================================
-     OTHER ACTIONS
+     ACTIONS
      ============================================================ */
 
-  const handleSaveGeneralSetup = async () => {
-    if (periodCount < data.periods.length) {
-      const ok = await uiConfirm(`Reducing to ${periodCount} periods will remove data in the removed slots.\n\nContinue?`,
-        { title: 'Reduce periods', yesText: 'Yes, reduce', danger: true, icon: '⚠️' });
-      if (!ok) return;
-    }
-    if (daysPerWeek < data.daysPerWeek) {
-      const ok = await uiConfirm(`Reducing to ${daysPerWeek} days will drop rotation day-masks beyond that range.\n\nContinue?`,
-        { title: 'Reduce days', yesText: 'Yes, reduce', danger: true, icon: '⚠️' });
-      if (!ok) return;
-    }
-
+  const applyGeneralSetup = () => {
     updateData(prev => {
       let nextPeriods = [...prev.periods];
       if (periodCount !== prev.periods.length) {
@@ -624,7 +657,35 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
       };
     });
 
-    alert('School setup saved successfully.');
+    toast.success('School setup saved');
+  };
+
+  const handleSaveGeneralSetup = () => {
+    const reducingPeriods = periodCount < data.periods.length;
+    const reducingDays = daysPerWeek < data.daysPerWeek;
+
+    if (reducingPeriods || reducingDays) {
+      const reasons: string[] = [];
+      if (reducingPeriods) {
+        reasons.push(`Reducing to ${periodCount} periods will remove data in the dropped period slots.`);
+      }
+      if (reducingDays) {
+        reasons.push(`Reducing to ${daysPerWeek} days will drop rotation day-masks beyond that range.`);
+      }
+      setConfirmState({
+        isOpen: true,
+        options: {
+          title: reducingPeriods && reducingDays ? 'Reduce periods and days?' : reducingPeriods ? 'Reduce periods?' : 'Reduce days?',
+          message: reasons.join('\n\n') + '\n\nContinue?',
+          danger: true,
+          confirmText: 'Yes, reduce'
+        },
+        action: applyGeneralSetup
+      });
+      return;
+    }
+
+    applyGeneralSetup();
   };
 
   const handleSaveTimings = () => {
@@ -633,7 +694,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
       schoolTimingsTitle: timingsTitle.trim(),
       effectiveFromDate: effectiveFrom.trim()
     }));
-    alert("Timings configuration saved.");
+    toast.success('Timings configuration saved');
   };
 
   const handleSaveFridayTimings = () => {
@@ -648,25 +709,25 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
         note: fridayNote.trim()
       }
     }));
-    alert("Day-specific timings saved.");
+    toast.success(`${specialDayName} timings saved`);
   };
 
   const handleCheckTimetable = () => {
     const issues = collectTimetableIssues();
     setValidationResults(issues);
     setValidationOpen(true);
-    setTimeout(() => {
-      const el = document.getElementById("validationResultsPanel");
-      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    window.setTimeout(() => {
+      const el = document.getElementById('validationResultsPanel');
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 100);
   };
 
   const handleJumpToEditor = (issue: TimetableIssue) => {
     if (!onNavigate) return;
-    if (issue.kind === "conflict" && issue.period !== undefined && issue.teacher) {
-      onNavigate("editor", { period: issue.period, teacher: issue.teacher });
+    if (issue.kind.toLowerCase() === 'conflict' && issue.period !== undefined && issue.teacher) {
+      onNavigate('editor', { period: issue.period, teacher: issue.teacher });
     } else {
-      onNavigate("editor");
+      onNavigate('editor');
     }
   };
 
@@ -675,8 +736,8 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
     if (!file) return;
 
     if (file.size > 500 * 1024) {
-      alert("Image is larger than 500 KB. Please choose a smaller logo.");
-      e.target.value = "";
+      toast.error('Image is larger than 500 KB. Please choose a smaller logo.');
+      e.target.value = '';
       return;
     }
 
@@ -699,9 +760,9 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
           canvas.width = w;
           canvas.height = h;
           const ctx = canvas.getContext('2d');
-          if (!ctx) throw new Error("Canvas not available");
+          if (!ctx) throw new Error('Canvas not available');
 
-          ctx.fillStyle = "#FFFFFF";
+          ctx.fillStyle = '#FFFFFF';
           ctx.fillRect(0, 0, w, h);
           ctx.drawImage(img, 0, 0, w, h);
 
@@ -715,93 +776,68 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
 
           const kb = Math.round(dataUrl.length / 1024);
           if (kb > 350) {
-            alert(
-              `Logo is still ${kb} KB after compression. Please choose a simpler image ` +
-              `(fewer colors, smaller dimensions).`
-            );
+            toast.error(`Logo is still ${kb} KB after compression. Please choose a simpler image.`);
             return;
           }
 
           updateData(prev => ({ ...prev, schoolLogo: dataUrl }));
-          alert(`Logo saved (${w}×${h}, ~${kb} KB).`);
+          toast.success(`Logo saved (${w}×${h}, ~${kb} KB)`);
         } catch (err) {
-          alert("Could not process image: " + (err as Error).message);
+          toast.error('Could not process image: ' + (err as Error).message);
         }
       };
-      img.onerror = () => alert("Could not load image. It may be corrupted.");
+      img.onerror = () => toast.error('Could not load image. It may be corrupted.');
       img.src = result;
     };
     reader.readAsDataURL(file);
-    e.target.value = "";
+    e.target.value = '';
   };
 
   const handleRemoveLogo = () => {
     setConfirmState({
       isOpen: true,
       options: {
-        title: "Remove school logo?",
-        message: "The logo will be removed from all printed timetables and exports.",
+        title: 'Remove school logo?',
+        message: 'The logo will be removed from all printed timetables and exports.',
         danger: true,
-        confirmText: "Remove"
+        confirmText: 'Remove'
       },
       action: () => {
-        updateData(prev => ({ ...prev, schoolLogo: "" }));
+        updateData(prev => ({ ...prev, schoolLogo: '' }));
+        toast.info('School logo removed');
       }
     });
   };
 
-  const buildBackupBlob = (): { blob: Blob; fileName: string } => {
+  const buildBackupData = (): { json: string; stamp: string; jsonFileName: string; txtFileName: string } => {
     const json = exportBackupJson();
-    const blob = new Blob([json], { type: "application/json" });
     const stamp = new Date().toISOString().slice(0, 10);
-    const fileName = `TimetableGrid-backup-${stamp}.json`;
-    return { blob, fileName };
+    return {
+      json,
+      stamp,
+      jsonFileName: `TimetableGrid-backup-${stamp}.json`,
+      txtFileName: `TimetableGrid-backup-${stamp}.txt`
+    };
   };
 
   const handleExportBackup = () => {
-    const { blob, fileName } = buildBackupBlob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    const { json, jsonFileName } = buildBackupData();
+    const blob = new Blob([json], { type: 'application/json' });
+    triggerBlobDownload(blob, jsonFileName);
+    toast.success(`Saved ${jsonFileName}`);
   };
 
   const handleShareBackup = async () => {
-  try {
-    const { blob, fileName } = buildBackupBlob();
-
-    // Use text/plain so Android's share sheet accepts it more reliably.
-    // Content is still JSON — import reads it as text and parses.
-    const txtName = fileName.replace(/\.json$/i, '.txt');
-    const file = new File([blob], txtName, { type: "text/plain" });
-
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({
-          files: [file],
-          title: `TimetableGrid backup — ${data.schoolName || "school"}`,
-          text: `Backup of "${data.schoolName || "school"}" timetable, exported ${new Date().toLocaleDateString()}.`
-        });
-        return;
-      }
-
-      if (navigator.share) {
-        const summary = `TimetableGrid backup for ${data.schoolName || "school"} on ${new Date().toLocaleDateString()}. (Full backup file not shareable in this browser — use Download instead.)`;
-        await navigator.share({ title: "TimetableGrid Backup", text: summary });
-        return;
-      }
-
-      alert("Share not available in this browser. Downloading instead.");
-      handleExportBackup();
-    } catch (err) {
-      if ((err as Error).name === "AbortError") return;
-      console.error("Share error:", err);
-      alert("Could not share. Downloading instead.");
-      handleExportBackup();
-    }
+    const { json, txtFileName } = buildBackupData();
+    const school = data.schoolName || 'School';
+    await shareTextFile({
+      title: `TimetableGrid Backup — ${school}`,
+      subtitle: `Backup of "${school}" timetable (${new Date().toLocaleDateString()}). Shared as .txt for Android compatibility.`,
+      text: json,
+      fileName: txtFileName,
+      mimeType: 'text/plain',
+      whatsappText: json
+    });
   };
 
   const handleImportBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -814,34 +850,34 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
       setConfirmState({
         isOpen: true,
         options: {
-          title: "Import Backup File?",
-          message: "This will overwrite your current timetable data with the imported file.",
+          title: 'Import Backup File?',
+          message: 'This will overwrite your current timetable data with the imported file.',
           danger: true,
-          confirmText: "Import & Overwrite"
+          confirmText: 'Import & Overwrite'
         },
         action: () => {
           const success = importBackupJson(content);
           if (success) {
-            alert("Backup imported successfully.");
+            toast.success('Backup imported successfully');
           } else {
-            alert("Invalid backup file format.");
+            toast.error('Invalid backup file format');
           }
         }
       });
     };
     reader.readAsText(file);
-    e.target.value = "";
+    e.target.value = '';
   };
 
   const handleSaveScenario = () => {
     const name = scenarioNameInput.trim();
     if (!name) {
-      alert("Please enter a scenario name (e.g. Ramadan, Exams, Winter).");
+      toast.error('Enter a scenario name (e.g. Ramadan, Exams, Winter).');
       return;
     }
     saveScenario(name);
-    setScenarioNameInput("");
-    alert(`Scenario "${name}" saved.`);
+    setScenarioNameInput('');
+    toast.success(`Scenario "${name}" saved`);
   };
 
   const handleLoadScenario = () => {
@@ -850,11 +886,12 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
       isOpen: true,
       options: {
         title: `Load Scenario "${selectedScenario}"?`,
-        message: "This will replace your currently active timetable with this saved scenario.",
-        confirmText: "Load Scenario"
+        message: 'This will replace your currently active timetable with this saved scenario.',
+        confirmText: 'Load Scenario'
       },
       action: () => {
         loadScenario(selectedScenario);
+        toast.success(`Loaded "${selectedScenario}"`);
       }
     });
   };
@@ -865,13 +902,15 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
       isOpen: true,
       options: {
         title: `Delete Scenario "${selectedScenario}"?`,
-        message: "This cannot be undone.",
+        message: 'This cannot be undone.',
         danger: true,
-        confirmText: "Delete"
+        confirmText: 'Delete'
       },
       action: () => {
-        deleteScenario(selectedScenario);
-        setSelectedScenario("");
+        const name = selectedScenario;
+        deleteScenario(name);
+        setSelectedScenario('');
+        toast.info(`Deleted scenario "${name}"`);
       }
     });
   };
@@ -880,14 +919,14 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
     setConfirmState({
       isOpen: true,
       options: {
-        title: "Reset Everything to Defaults?",
-        message: "This will permanently wipe all classes, teachers, periods, and schedules. This cannot be undone.",
+        title: 'Reset Everything to Defaults?',
+        message: 'This will permanently wipe all classes, teachers, periods, and schedules. This cannot be undone.',
         danger: true,
-        confirmText: "Wipe & Reset"
+        confirmText: 'Wipe & Reset'
       },
       action: () => {
         resetEverything();
-        alert("Everything has been reset to defaults.");
+        toast.info('Reset to default timetable');
       }
     });
   };
@@ -897,84 +936,96 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
   const infos = validationResults?.filter(x => x.level === 'info') || [];
 
   const validationSummary = validationResults ? (
-    errors.length ? `🛑 ${errors.length} error(s)` :
-    warns.length ? `⚠️ ${warns.length} warning(s)` :
-    `✅ All clean`
-  ) : "";
+    errors.length ? `${errors.length} error(s)` :
+    warns.length ? `${warns.length} warning(s)` :
+    'All clean'
+  ) : '';
 
-  const renderIssueList = (list: TimetableIssue[], color: string) => (
-    <ul className="space-y-1.5 mt-2">
-      {list.map((x, i) => (
-        <li
-          key={i}
-          className="flex items-start justify-between gap-2 text-xs py-1.5 px-3 rounded-lg bg-white dark:bg-stone-900/60 border border-stone-200 dark:border-stone-800"
-        >
-          <span className="flex-1" style={{ color }}>{x.text}</span>
-          {x.kind === 'conflict' && x.period !== undefined && x.teacher && onNavigate && (
-            <button
-              type="button"
-              onClick={() => handleJumpToEditor(x)}
-              className="shrink-0 inline-flex items-center gap-1 px-2 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded-md text-[11px] font-bold"
-            >
-              <ArrowRight className="w-3 h-3" />
-              <span>Fix</span>
-            </button>
-          )}
-        </li>
-      ))}
-    </ul>
-  );
+  const renderIssueList = (list: TimetableIssue[], tone: 'error' | 'warn' | 'info') => {
+    const textCls =
+      tone === 'error'
+        ? 'text-[#991B1B] dark:text-[#FCA5A5]'
+        : tone === 'warn'
+        ? 'text-[#92400E] dark:text-[#FBBF24]'
+        : 'text-[#1E4D6B] dark:text-[#7DD3FC]';
+
+    return (
+      <ul className="space-y-1.5 mt-2">
+        {list.map((x, i) => (
+          <li
+            key={i}
+            className="flex items-center justify-between gap-2 text-xs py-2 px-3 rounded-xl bg-white dark:bg-[#1A1C19] border border-[#E2DFD7] dark:border-[#2D302A]"
+          >
+            <span className={`flex-1 leading-relaxed ${textCls}`}>{x.text}</span>
+            {x.kind.toLowerCase() === 'conflict' && x.period !== undefined && x.teacher && onNavigate && (
+              <button
+                type="button"
+                onClick={() => handleJumpToEditor(x)}
+                className="shrink-0 min-h-[36px] inline-flex items-center gap-1 px-3 bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] dark:hover:bg-[#5CA880] text-white dark:text-[#0B1610] rounded-lg text-xs font-semibold cursor-pointer transition-colors"
+              >
+                <span>Fix</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    );
+  };
 
   const validationPanel = validationResults ? (
-    <div id="validationResultsPanel" className="mt-4 rounded-2xl border border-stone-300 dark:border-stone-700 overflow-hidden bg-stone-50 dark:bg-stone-950/40">
+    <div
+      id="validationResultsPanel"
+      className="mt-5 rounded-xl border border-[#E2DFD7] dark:border-[#2D302A] overflow-hidden bg-[#F6F5F1] dark:bg-[#151714]"
+    >
       <button
         type="button"
         onClick={() => setValidationOpen(o => !o)}
-        className="w-full flex items-center justify-between gap-2 px-4 py-3 bg-white dark:bg-stone-900 hover:bg-stone-50 dark:hover:bg-stone-800/60 transition text-left"
+        className="w-full min-h-[48px] flex items-center justify-between gap-2 px-4 py-3 bg-white dark:bg-[#1A1C19] hover:bg-[#F6F5F1] dark:hover:bg-[#222520] transition-colors text-left cursor-pointer"
       >
         <div className="flex items-center gap-2">
-          <ShieldCheck className="w-4 h-4 text-emerald-700" />
-          <span className="text-xs font-bold uppercase tracking-wider text-stone-800 dark:text-stone-200">
-            Timetable Check — {validationSummary}
+          <ShieldCheck className="w-4 h-4 text-[#1B4D3E] dark:text-[#6BB68E] shrink-0" />
+          <span className="text-xs font-bold text-[#1C1D1A] dark:text-[#ECEBE6] tabular-nums">
+            Timetable Check · {validationSummary}
           </span>
         </div>
         <ChevronDown
-          className={`w-4 h-4 text-stone-500 transition-transform ${validationOpen ? 'rotate-180' : ''}`}
+          className={`w-4 h-4 text-[#7C7A72] transition-transform ${validationOpen ? 'rotate-180' : ''}`}
         />
       </button>
 
       {validationOpen && (
-        <div className="p-4 border-t border-stone-200 dark:border-stone-800">
+        <div className="p-4 border-t border-[#E2DFD7] dark:border-[#2D302A] space-y-4">
           {errors.length === 0 && warns.length === 0 && infos.length === 0 && (
-            <div className="text-xs text-emerald-800 dark:text-emerald-300 font-semibold py-2">
-              ✅ Timetable looks clean — no conflicts or missing assignments.
+            <div className="text-xs text-[#1B4D3E] dark:text-[#6BB68E] font-semibold py-1">
+              Timetable is clean — no conflicts or missing assignments found.
             </div>
           )}
 
           {errors.length > 0 && (
-            <div className="mb-4">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-rose-700 dark:text-rose-300 mb-1">
+            <div>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[#991B1B] dark:text-[#FCA5A5] tabular-nums">
                 Errors ({errors.length})
               </div>
-              {renderIssueList(errors, "#7F1D1D")}
+              {renderIssueList(errors, 'error')}
             </div>
           )}
 
           {warns.length > 0 && (
-            <div className="mb-4">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300 mb-1">
+            <div>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[#92400E] dark:text-[#FBBF24] tabular-nums">
                 Warnings ({warns.length})
               </div>
-              {renderIssueList(warns, "#7A5515")}
+              {renderIssueList(warns, 'warn')}
             </div>
           )}
 
           {infos.length > 0 && (
             <div>
-              <div className="text-[11px] font-bold uppercase tracking-wider text-sky-700 dark:text-sky-300 mb-1">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[#1E4D6B] dark:text-[#7DD3FC] tabular-nums">
                 Notes ({infos.length})
               </div>
-              {renderIssueList(infos, "#1E4D6B")}
+              {renderIssueList(infos, 'info')}
             </div>
           )}
         </div>
@@ -982,97 +1033,90 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
     </div>
   ) : null;
 
+  const labelCls = 'block text-[11px] font-bold text-[#7C7A72] dark:text-[#82817A] uppercase tracking-wider mb-1.5';
+
   return (
-    <div className="space-y-5">
-      <div className="bg-white dark:bg-stone-900 rounded-3xl p-5 sm:p-6 border border-stone-200 dark:border-stone-800 shadow-xs">
-        <div className="flex items-center gap-2.5 pb-4 mb-4 border-b border-stone-200 dark:border-stone-800">
-          <div className="p-2 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 rounded-xl">
-            <Settings className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-base font-bold text-stone-900 dark:text-stone-100">
+    <div className="space-y-5 max-w-4xl">
+      {/* ---------------- GENERAL SETUP ---------------- */}
+      <section className="bg-white dark:bg-[#1A1C19] rounded-2xl p-4 sm:p-6 border border-[#E2DFD7] dark:border-[#2D302A]">
+        <div className="pb-4 mb-5 border-b border-[#E2DFD7] dark:border-[#2D302A]">
+          <div className="flex items-center gap-2">
+            <Settings className="w-4 h-4 text-[#1B4D3E] dark:text-[#6BB68E]" />
+            <h2 className="text-base font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">
               School Setup &amp; Calendar
             </h2>
-            <p className="text-xs text-stone-500 font-medium">Institutional profile and basic schedule parameters</p>
           </div>
+          <p className="text-xs text-[#5C5B55] dark:text-[#A6A59D] mt-0.5">
+            Institutional profile and core schedule structure
+          </p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <label className="block text-[11px] font-bold text-stone-500 uppercase tracking-wider mb-1">
-              School Name *
-            </label>
+            <label className={labelCls}>School Name *</label>
             <input
               type="text"
               value={schoolName}
               onChange={(e) => setSchoolName(e.target.value)}
-              className="w-full px-3.5 py-2.5 bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl text-sm font-semibold text-stone-900 dark:text-stone-100 focus:outline-hidden focus:ring-2 focus:ring-emerald-600"
+              className={fieldCls}
             />
           </div>
 
           <div>
-            <label className="block text-[11px] font-bold text-stone-500 uppercase tracking-wider mb-1">
-              Academic Year / Session
-            </label>
+            <label className={labelCls}>Academic Year / Session</label>
             <input
               type="text"
               value={academicYear}
               onChange={(e) => setAcademicYear(e.target.value)}
               placeholder="e.g. 2026-2027"
-              className="w-full px-3.5 py-2.5 bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl text-sm font-semibold text-stone-900 dark:text-stone-100 focus:outline-hidden focus:ring-2 focus:ring-emerald-600"
+              className={fieldCls}
             />
-            <label className="flex items-center gap-2 mt-2 text-xs font-semibold text-stone-700 dark:text-stone-300 cursor-pointer">
+            <label className="min-h-[40px] inline-flex items-center gap-2 mt-1 text-xs font-semibold text-[#5C5B55] dark:text-[#A6A59D] cursor-pointer">
               <input
                 type="checkbox"
                 checked={data.printAcademicYear !== false}
                 onChange={(e) => updateData(prev => ({ ...prev, printAcademicYear: e.target.checked }))}
-                className="rounded text-emerald-800 focus:ring-emerald-700"
+                className="w-4 h-4 accent-[#1B4D3E] dark:accent-[#4E9670] cursor-pointer"
               />
               <span>Show in print and exports</span>
             </label>
           </div>
 
           <div>
-            <label className="block text-[11px] font-bold text-stone-500 uppercase tracking-wider mb-1">
-              Print Subtitle / Headmaster
-            </label>
+            <label className={labelCls}>Print Subtitle / Headmaster</label>
             <input
               type="text"
               value={printNote}
               onChange={(e) => setPrintNote(e.target.value)}
               placeholder="e.g. Principal: Name Surname"
-              className="w-full px-3.5 py-2.5 bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl text-sm font-semibold text-stone-900 dark:text-stone-100 focus:outline-hidden focus:ring-2 focus:ring-emerald-600"
+              className={fieldCls}
             />
           </div>
 
           <div>
-            <label className="block text-[11px] font-bold text-stone-500 uppercase tracking-wider mb-1">
-              Days Per Week
-            </label>
+            <label className={labelCls}>Days Per Week</label>
             <select
               value={daysPerWeek}
               onChange={(e) => setDaysPerWeek(Number(e.target.value))}
-              className="w-full px-3.5 py-2.5 bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl text-sm font-semibold text-stone-900 dark:text-stone-100"
+              className={fieldCls}
             >
               {[4, 5, 6, 7].map(n => (
                 <option key={n} value={n}>
-                  {n} Days ({DAY_NAMES.slice(0, n).map(d => d.slice(0, 3)).join(", ")})
+                  {n} Days ({DAY_NAMES.slice(0, n).map(d => d.slice(0, 3)).join(', ')})
                 </option>
               ))}
             </select>
           </div>
 
           <div>
-            <label className="block text-[11px] font-bold text-stone-500 uppercase tracking-wider mb-1">
-              Show Teacher Periods
-            </label>
+            <label className={labelCls}>Show Teacher Periods</label>
             <select
               value={data.periodsDisplay || 'both'}
               onChange={(e) => {
                 const v = e.target.value as 'day' | 'week' | 'both';
                 updateData(prev => ({ ...prev, periodsDisplay: v }), true);
               }}
-              className="w-full px-3.5 py-2.5 bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl text-sm font-semibold text-stone-900 dark:text-stone-100"
+              className={fieldCls}
             >
               <option value="day">Per Day (Periods/Day)</option>
               <option value="week">Per Week (Periods/Week)</option>
@@ -1081,13 +1125,11 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
           </div>
 
           <div>
-            <label className="block text-[11px] font-bold text-stone-500 uppercase tracking-wider mb-1">
-              Number of Periods
-            </label>
+            <label className={labelCls}>Number of Periods</label>
             <select
               value={periodCount}
               onChange={(e) => setPeriodCount(Number(e.target.value))}
-              className="w-full px-3.5 py-2.5 bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl text-sm font-semibold text-stone-900 dark:text-stone-100"
+              className={fieldCls}
             >
               {[5, 6, 7, 8, 9, 10].map(n => (
                 <option key={n} value={n}>{n} Periods</option>
@@ -1096,13 +1138,11 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
           </div>
 
           <div>
-            <label className="block text-[11px] font-bold text-stone-500 uppercase tracking-wider mb-1">
-              Break / Recess Position
-            </label>
+            <label className={labelCls}>Break / Recess Position</label>
             <select
               value={breakAfter}
               onChange={(e) => setBreakAfter(Number(e.target.value))}
-              className="w-full px-3.5 py-2.5 bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl text-sm font-semibold text-stone-900 dark:text-stone-100"
+              className={fieldCls}
             >
               <option value="0">No Break</option>
               {data.periods.map(p => (
@@ -1112,56 +1152,56 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
           </div>
         </div>
 
-        <div className="mt-4 pt-3 flex flex-wrap justify-end gap-2">
+        <div className="mt-5 pt-4 border-t border-[#E2DFD7] dark:border-[#2D302A] flex flex-wrap justify-end gap-2.5">
           <button
             type="button"
             onClick={handleCheckTimetable}
-            className="px-4 py-2.5 bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 rounded-xl text-xs font-bold shadow-xs transition inline-flex items-center gap-1.5"
+            className="min-h-[44px] px-4 bg-[#F6F5F1] hover:bg-[#EFECE5] dark:bg-[#222520] dark:hover:bg-[#2B2E28] border border-[#E2DFD7] dark:border-[#2D302A] text-[#1C1D1A] dark:text-[#ECEBE6] rounded-xl text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer"
           >
-            <ShieldCheck className="w-3.5 h-3.5" />
+            <ShieldCheck className="w-4 h-4 text-[#1B4D3E] dark:text-[#6BB68E]" />
             <span>Check Timetable</span>
           </button>
           <button
             type="button"
             onClick={handleSaveGeneralSetup}
-            className="px-5 py-2.5 bg-emerald-800 hover:bg-emerald-900 text-white rounded-xl text-xs font-bold shadow-xs transition"
+            className="min-h-[44px] px-5 bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] dark:hover:bg-[#5CA880] text-white dark:text-[#0B1610] rounded-xl text-xs font-semibold transition-colors cursor-pointer"
           >
             Save General Setup
           </button>
         </div>
 
         {validationPanel}
-      </div>
+      </section>
 
-      <div className="bg-white dark:bg-stone-900 rounded-3xl p-5 sm:p-6 border border-stone-200 dark:border-stone-800 shadow-xs">
-        <div className="flex items-center gap-2.5 pb-4 mb-4 border-b border-stone-200 dark:border-stone-800">
-          <div className="p-2 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 rounded-xl">
-            <ImageIcon className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-base font-bold text-stone-900 dark:text-stone-100">
+      {/* ---------------- SCHOOL LOGO ---------------- */}
+      <section className="bg-white dark:bg-[#1A1C19] rounded-2xl p-4 sm:p-6 border border-[#E2DFD7] dark:border-[#2D302A]">
+        <div className="pb-4 mb-5 border-b border-[#E2DFD7] dark:border-[#2D302A]">
+          <div className="flex items-center gap-2">
+            <ImageIcon className="w-4 h-4 text-[#1B4D3E] dark:text-[#6BB68E]" />
+            <h2 className="text-base font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">
               School Crest / Logo
             </h2>
-            <p className="text-xs text-stone-500 font-medium">Appears on the header of all printed timetables and PNG exports</p>
           </div>
+          <p className="text-xs text-[#5C5B55] dark:text-[#A6A59D] mt-0.5">
+            Appears on printed timetables and PNG exports
+          </p>
         </div>
 
         <div className="flex flex-col sm:flex-row items-center gap-4">
-          <div className="w-24 h-24 rounded-2xl bg-stone-100 dark:bg-stone-800 border-2 border-dashed border-stone-300 dark:border-stone-700 flex items-center justify-center overflow-hidden shrink-0">
+          <div className="w-24 h-24 rounded-xl bg-[#F6F5F1] dark:bg-[#222520] border border-dashed border-[#CFCBC0] dark:border-[#3A3E36] flex items-center justify-center overflow-hidden shrink-0">
             {data.schoolLogo ? (
               <img src={data.schoolLogo} alt="School Crest" className="max-w-full max-h-full object-contain" />
             ) : (
-              <span className="text-xs text-stone-400 font-medium text-center px-2">No logo</span>
+              <span className="text-xs text-[#7C7A72] dark:text-[#82817A] text-center px-2">No logo</span>
             )}
           </div>
 
-          <div className="flex-1 space-y-2 text-center sm:text-left">
-            <div className="text-xs text-stone-600 dark:text-stone-400">
-              Upload a PNG or JPG emblem. It will be auto-resized to fit 400×400 px and
-              saved as compressed JPEG — final size is usually under 100 KB.
-            </div>
+          <div className="flex-1 space-y-3 text-center sm:text-left">
+            <p className="text-xs text-[#5C5B55] dark:text-[#A6A59D] leading-relaxed">
+              Upload a PNG or JPG emblem. It is automatically resized to fit 400×400 px and compressed for offline storage.
+            </p>
             <div className="flex flex-wrap gap-2 justify-center sm:justify-start">
-              <label className="px-4 py-2 bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 rounded-xl text-xs font-bold cursor-pointer transition">
+              <label className="min-h-[44px] px-4 inline-flex items-center justify-center bg-[#F6F5F1] hover:bg-[#EFECE5] dark:bg-[#222520] dark:hover:bg-[#2B2E28] border border-[#E2DFD7] dark:border-[#2D302A] text-[#1C1D1A] dark:text-[#ECEBE6] rounded-xl text-xs font-semibold cursor-pointer transition-colors">
                 <span>Choose Image...</span>
                 <input type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
               </label>
@@ -1170,7 +1210,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
                 <button
                   type="button"
                   onClick={handleRemoveLogo}
-                  className="px-4 py-2 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 rounded-xl text-xs font-bold transition"
+                  className="min-h-[44px] px-4 bg-[#FDF2F2] hover:bg-[#FDE8E8] dark:bg-[#2A1818] dark:hover:bg-[#382020] border border-[#FECACA] dark:border-[#5C2323] text-[#991B1B] dark:text-[#FCA5A5] rounded-xl text-xs font-semibold transition-colors cursor-pointer"
                 >
                   Remove Logo
                 </button>
@@ -1178,30 +1218,31 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
             </div>
           </div>
         </div>
-      </div>
+      </section>
 
-      <div className="bg-white dark:bg-stone-900 rounded-3xl p-5 sm:p-6 border border-stone-200 dark:border-stone-800 shadow-xs">
-        <div className="flex items-center gap-2.5 pb-4 mb-4 border-b border-stone-200 dark:border-stone-800">
-          <div className="p-2 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 rounded-xl">
-            <Clock className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-base font-bold text-stone-900 dark:text-stone-100">
+      {/* ---------------- SCHOOL TIMINGS ---------------- */}
+      <section className="bg-white dark:bg-[#1A1C19] rounded-2xl p-4 sm:p-6 border border-[#E2DFD7] dark:border-[#2D302A]">
+        <div className="pb-4 mb-5 border-b border-[#E2DFD7] dark:border-[#2D302A]">
+          <div className="flex items-center gap-2">
+            <Clock className="w-4 h-4 text-[#1B4D3E] dark:text-[#6BB68E]" />
+            <h2 className="text-base font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">
               School Timings
             </h2>
-            <p className="text-xs text-stone-500 font-medium">Enter the first period and its length — the rest fills in. Correct any period you need.</p>
           </div>
+          <p className="text-xs text-[#5C5B55] dark:text-[#A6A59D] mt-0.5">
+            Set the first period and length to auto-fill the rest; override individual periods as needed.
+          </p>
         </div>
 
-        {/* Normal / Friday switch */}
-        <div className="flex gap-1 bg-stone-100 dark:bg-stone-800 rounded-xl p-1 mb-4">
+        {/* Normal / Special Day switch */}
+        <div className="flex gap-1 bg-[#EFECE5] dark:bg-[#222520] rounded-xl p-1 mb-4">
           <button
             type="button"
             onClick={() => setTimingTab('normal')}
-            className={`flex-1 px-3 py-2 rounded-lg text-xs font-bold transition ${
+            className={`flex-1 min-h-[40px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
               timingTab === 'normal'
-                ? 'bg-emerald-800 text-white shadow-xs'
-                : 'text-stone-600 dark:text-stone-300 hover:bg-stone-200 dark:hover:bg-stone-700'
+                ? 'bg-[#1B4D3E] dark:bg-[#4E9670] text-white dark:text-[#0B1610]'
+                : 'text-[#5C5B55] dark:text-[#A6A59D] hover:text-[#1C1D1A] dark:hover:text-[#ECEBE6]'
             }`}
           >
             Normal days
@@ -1209,10 +1250,10 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
           <button
             type="button"
             onClick={() => setTimingTab('friday')}
-            className={`flex-1 px-3 py-2 rounded-lg text-xs font-bold transition ${
+            className={`flex-1 min-h-[40px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
               timingTab === 'friday'
-                ? 'bg-emerald-800 text-white shadow-xs'
-                : 'text-stone-600 dark:text-stone-300 hover:bg-stone-200 dark:hover:bg-stone-700'
+                ? 'bg-[#1B4D3E] dark:bg-[#4E9670] text-white dark:text-[#0B1610]'
+                : 'text-[#5C5B55] dark:text-[#A6A59D] hover:text-[#1C1D1A] dark:hover:text-[#ECEBE6]'
             }`}
           >
             {specialDayName}
@@ -1220,29 +1261,25 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
         </div>
 
         {timingTab === 'normal' ? (
-          <div className="space-y-3">
+          <div className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11px] font-bold text-stone-500 uppercase tracking-wider mb-1">
-                  Timings Sheet Title
-                </label>
+                <label className={labelCls}>Timings Sheet Title</label>
                 <input
                   type="text"
                   value={timingsTitle}
                   onChange={(e) => setTimingsTitle(e.target.value)}
-                  className="w-full px-3.5 py-2.5 bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl text-sm font-semibold text-stone-900 dark:text-stone-100"
+                  className={fieldCls}
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-bold text-stone-500 uppercase tracking-wider mb-1">
-                  Effective Date (w.e.f.)
-                </label>
+                <label className={labelCls}>Effective Date (w.e.f.)</label>
                 <input
                   type="text"
                   value={effectiveFrom}
                   onChange={(e) => setEffectiveFrom(e.target.value)}
                   placeholder="e.g. 01/09/2026"
-                  className="w-full px-3.5 py-2.5 bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl text-sm font-semibold text-stone-900 dark:text-stone-100"
+                  className={fieldCls}
                 />
               </div>
             </div>
@@ -1266,27 +1303,25 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
               onChainChange={toggleAutoChain}
             />
 
-            <div className="flex justify-end">
+            <div className="flex justify-end pt-2">
               <button
                 type="button"
                 onClick={handleSaveTimings}
-                className="px-5 py-2.5 bg-emerald-800 hover:bg-emerald-900 text-white rounded-xl text-xs font-bold shadow-xs transition"
+                className="min-h-[44px] px-5 bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] dark:hover:bg-[#5CA880] text-white dark:text-[#0B1610] rounded-xl text-xs font-semibold transition-colors cursor-pointer"
               >
                 Save Timings
               </button>
             </div>
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11px] font-bold text-stone-500 uppercase tracking-wider mb-1">
-                  Designated Day
-                </label>
+                <label className={labelCls}>Designated Day</label>
                 <select
                   value={fridayDayIdx}
                   onChange={(e) => setFridayDayIdx(Number(e.target.value))}
-                  className="w-full px-3.5 py-2 bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl text-xs font-semibold"
+                  className={fieldCls}
                 >
                   {data.days.map((d, i) => (
                     <option key={d} value={i}>{d}</option>
@@ -1295,40 +1330,36 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
               </div>
 
               <div>
-                <label className="block text-[11px] font-bold text-stone-500 uppercase tracking-wider mb-1">
-                  Break Label
-                </label>
+                <label className={labelCls}>Break Label</label>
                 <input
                   type="text"
                   value={fridayBreakLabel}
                   onChange={(e) => setFridayBreakLabel(e.target.value)}
                   placeholder="e.g. JUMMA BREAK"
-                  className="w-full px-3.5 py-2 bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl text-xs font-semibold"
+                  className={fieldCls}
                 />
               </div>
 
               <div className="sm:col-span-2">
-                <label className="block text-[11px] font-bold text-stone-500 uppercase tracking-wider mb-1">
-                  Notice Note
-                </label>
+                <label className={labelCls}>Notice Note</label>
                 <input
                   type="text"
                   value={fridayNote}
                   onChange={(e) => setFridayNote(e.target.value)}
                   placeholder="e.g. Jumma prayer 12:30 – 1:15"
-                  className="w-full px-3.5 py-2 bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl text-xs font-semibold"
+                  className={fieldCls}
                 />
               </div>
             </div>
 
-            <label className="flex items-start gap-2 text-xs font-bold text-stone-800 dark:text-stone-200 cursor-pointer">
+            <label className="min-h-[44px] inline-flex items-center gap-2.5 text-xs font-semibold text-[#1C1D1A] dark:text-[#ECEBE6] cursor-pointer">
               <input
                 type="checkbox"
                 checked={fridayEnabled}
                 onChange={(e) => setFridayEnabled(e.target.checked)}
-                className="mt-0.5 rounded text-emerald-800 focus:ring-emerald-700"
+                className="w-4 h-4 accent-[#1B4D3E] dark:accent-[#4E9670] cursor-pointer"
               />
-              <span>Print on its own page (unchecked = merge into main sheet)</span>
+              <span>Print on its own page (unchecked merges into main sheet)</span>
             </label>
 
             <button
@@ -1342,9 +1373,9 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
                     assemblyTime: { ...prev.assemblyTime }
                   }
                 }));
-                alert('Normal-day times copied. Edit only the periods that differ.');
+                toast.info('Normal-day times copied. Edit only the periods that differ.');
               }}
-              className="w-full px-4 py-2.5 bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 rounded-xl text-xs font-bold transition"
+              className="w-full min-h-[44px] px-4 bg-[#F6F5F1] hover:bg-[#EFECE5] dark:bg-[#222520] dark:hover:bg-[#2B2E28] border border-[#E2DFD7] dark:border-[#2D302A] text-[#1C1D1A] dark:text-[#ECEBE6] rounded-xl text-xs font-semibold transition-colors cursor-pointer"
             >
               Copy normal-day times here
             </button>
@@ -1368,64 +1399,62 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
               onChainChange={toggleAutoChain}
             />
 
-            <div className="flex justify-end">
+            <div className="flex justify-end pt-2">
               <button
                 type="button"
                 onClick={handleSaveFridayTimings}
-                className="px-5 py-2.5 bg-emerald-800 hover:bg-emerald-900 text-white rounded-xl text-xs font-bold shadow-xs transition"
+                className="min-h-[44px] px-5 bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] dark:hover:bg-[#5CA880] text-white dark:text-[#0B1610] rounded-xl text-xs font-semibold transition-colors cursor-pointer"
               >
                 Save {specialDayName} Timings
               </button>
             </div>
           </div>
         )}
-      </div>
+      </section>
 
-      <div className="bg-white dark:bg-stone-900 rounded-3xl p-5 sm:p-6 border border-stone-200 dark:border-stone-800 shadow-xs">
-        <div className="flex items-center gap-2.5 pb-4 mb-4 border-b border-stone-200 dark:border-stone-800">
-          <div className="p-2 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 rounded-xl">
-            <FolderOpen className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-base font-bold text-stone-900 dark:text-stone-100">
+      {/* ---------------- SCENARIOS ---------------- */}
+      <section className="bg-white dark:bg-[#1A1C19] rounded-2xl p-4 sm:p-6 border border-[#E2DFD7] dark:border-[#2D302A]">
+        <div className="pb-4 mb-5 border-b border-[#E2DFD7] dark:border-[#2D302A]">
+          <div className="flex items-center gap-2">
+            <FolderOpen className="w-4 h-4 text-[#1B4D3E] dark:text-[#6BB68E]" />
+            <h2 className="text-base font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">
               Timetable Scenarios
             </h2>
-            <p className="text-xs text-stone-500 font-medium">Save and toggle between Ramadan, Examination, and Regular term timetables</p>
           </div>
+          <p className="text-xs text-[#5C5B55] dark:text-[#A6A59D] mt-0.5">
+            Save and switch between Ramadan, Examination, and Regular term schedules
+          </p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="space-y-2">
-            <label className="block text-[11px] font-bold text-stone-500 uppercase tracking-wider">
-              Save Current as Scenario
-            </label>
+          <div className="space-y-1.5">
+            <label className={labelCls}>Save Current as Scenario</label>
             <div className="flex gap-2">
               <input
                 type="text"
                 value={scenarioNameInput}
                 onChange={(e) => setScenarioNameInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') handleSaveScenario(); }}
                 placeholder="e.g. Ramadan Timings"
-                className="flex-1 px-3.5 py-2 bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl text-xs font-semibold"
+                className={`${fieldCls} flex-1`}
               />
               <button
                 type="button"
                 onClick={handleSaveScenario}
-                className="px-4 py-2 bg-emerald-800 hover:bg-emerald-900 text-white rounded-xl text-xs font-bold shrink-0"
+                className="min-h-[44px] px-4 bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] dark:hover:bg-[#5CA880] text-white dark:text-[#0B1610] rounded-xl text-xs font-semibold shrink-0 cursor-pointer transition-colors"
               >
                 Save
               </button>
             </div>
           </div>
 
-          <div className="space-y-2">
-            <label className="block text-[11px] font-bold text-stone-500 uppercase tracking-wider">
-              Load / Manage Scenario
-            </label>
+          <div className="space-y-1.5">
+            <label className={labelCls}>Load / Manage Scenario</label>
             <div className="flex gap-2">
               <select
                 value={selectedScenario}
                 onChange={(e) => setSelectedScenario(e.target.value)}
-                className="flex-1 px-3.5 py-2 bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl text-xs font-semibold"
+                className={`${fieldCls} flex-1`}
               >
                 <option value="">— Select Scenario —</option>
                 {scenarioNames.map(s => (
@@ -1436,7 +1465,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
                 type="button"
                 onClick={handleLoadScenario}
                 disabled={!selectedScenario}
-                className="px-4 py-2 bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 text-stone-800 dark:text-stone-200 rounded-xl text-xs font-bold disabled:opacity-40"
+                className="min-h-[44px] px-4 bg-[#F6F5F1] hover:bg-[#EFECE5] dark:bg-[#222520] dark:hover:bg-[#2B2E28] border border-[#E2DFD7] dark:border-[#2D302A] text-[#1C1D1A] dark:text-[#ECEBE6] rounded-xl text-xs font-semibold disabled:opacity-40 cursor-pointer transition-colors"
               >
                 Load
               </button>
@@ -1444,28 +1473,28 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
                 type="button"
                 onClick={handleDeleteScenario}
                 disabled={!selectedScenario}
-                className="p-2 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl disabled:opacity-40"
+                aria-label="Delete selected scenario"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center text-[#991B1B] dark:text-[#FCA5A5] hover:bg-[#FDF2F2] dark:hover:bg-[#2A1818] border border-[#E2DFD7] dark:border-[#2D302A] rounded-xl disabled:opacity-40 cursor-pointer transition-colors"
               >
-                ✕
+                <Trash2 className="w-4 h-4" />
               </button>
             </div>
           </div>
         </div>
-      </div>
+      </section>
 
-      <div className="bg-white dark:bg-stone-900 rounded-3xl p-5 sm:p-6 border border-stone-200 dark:border-stone-800 shadow-xs">
-        <div className="flex items-center gap-2.5 pb-4 mb-4 border-b border-stone-200 dark:border-stone-800">
-          <div className="p-2 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 rounded-xl">
-            <Database className="w-5 h-5" />
-          </div>
-          <div className="flex-1">
-            <h2 className="text-base font-bold text-stone-900 dark:text-stone-100">
+      {/* ---------------- DEVICE STORAGE ---------------- */}
+      <section className="bg-white dark:bg-[#1A1C19] rounded-2xl p-4 sm:p-6 border border-[#E2DFD7] dark:border-[#2D302A]">
+        <div className="pb-4 mb-5 border-b border-[#E2DFD7] dark:border-[#2D302A]">
+          <div className="flex items-center gap-2">
+            <Database className="w-4 h-4 text-[#1B4D3E] dark:text-[#6BB68E]" />
+            <h2 className="text-base font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">
               Device Storage
             </h2>
-            <p className="text-xs text-stone-500 font-medium">
-              How much of the browser's ~5 MB limit is used by TimetableGrid
-            </p>
           </div>
+          <p className="text-xs text-[#5C5B55] dark:text-[#A6A59D] mt-0.5">
+            Local browser storage used by TimetableGrid (~5 MB browser quota)
+          </p>
         </div>
 
         {storageInfo ? (() => {
@@ -1475,32 +1504,32 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
           const pctInt = Math.round(pct);
 
           const barColor =
-            pct >= 90 ? "bg-rose-500" :
-            pct >= 70 ? "bg-amber-500" :
-            "bg-emerald-600";
+            pct >= 90 ? 'bg-[#B91C1C] dark:bg-[#EF4444]' :
+            pct >= 70 ? 'bg-[#D97706] dark:bg-[#F59E0B]' :
+            'bg-[#1B4D3E] dark:bg-[#4E9670]';
 
           const warning =
-            pct >= 90 ? "⚠️ Storage is nearly full. Save a backup and consider removing old scenarios." :
-            pct >= 70 ? "Storage is getting full. You may want to download a backup soon." :
+            pct >= 90 ? 'Storage is nearly full. Save a backup and remove old scenarios.' :
+            pct >= 70 ? 'Storage is filling up. Consider downloading a backup soon.' :
             null;
 
           return (
             <>
-              <div className="flex items-baseline justify-between mb-2">
-                <div className="text-xs text-stone-600 dark:text-stone-400">
-                  <span className="font-bold text-stone-900 dark:text-stone-100">{usedKB} KB</span>
-                  <span className="text-stone-400"> / ~{quotaKB} KB used</span>
+              <div className="flex items-baseline justify-between mb-2 font-mono tabular-nums">
+                <div className="text-xs text-[#5C5B55] dark:text-[#A6A59D]">
+                  <span className="font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">{usedKB} KB</span>
+                  <span> / ~{quotaKB} KB used</span>
                 </div>
                 <div className={`text-sm font-bold ${
-                  pct >= 90 ? "text-rose-600" :
-                  pct >= 70 ? "text-amber-600" :
-                  "text-emerald-700 dark:text-emerald-400"
+                  pct >= 90 ? 'text-[#991B1B] dark:text-[#FCA5A5]' :
+                  pct >= 70 ? 'text-[#92400E] dark:text-[#FBBF24]' :
+                  'text-[#1B4D3E] dark:text-[#6BB68E]'
                 }`}>
                   {pctInt}%
                 </div>
               </div>
 
-              <div className="w-full h-2.5 bg-stone-100 dark:bg-stone-800 rounded-full overflow-hidden">
+              <div className="w-full h-2 bg-[#EFECE5] dark:bg-[#222520] rounded-full overflow-hidden">
                 <div
                   className={`h-full ${barColor} transition-all duration-500`}
                   style={{ width: `${pct}%` }}
@@ -1508,10 +1537,10 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
               </div>
 
               {warning && (
-                <div className={`mt-3 p-3 rounded-xl text-[11px] font-medium leading-relaxed border ${
+                <div className={`mt-3 p-3 rounded-xl text-xs font-medium leading-relaxed border ${
                   pct >= 90
-                    ? "bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900/60 text-rose-800 dark:text-rose-200"
-                    : "bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900/60 text-amber-900 dark:text-amber-200"
+                    ? 'bg-[#FDF2F2] dark:bg-[#2A1818] border-[#FECACA] dark:border-[#5C2323] text-[#991B1B] dark:text-[#FCA5A5]'
+                    : 'bg-[#FEF9EB] dark:bg-[#292214] border-[#FDE68A] dark:border-[#6B4B16] text-[#92400E] dark:text-[#FBBF24]'
                 }`}>
                   {warning}
                 </div>
@@ -1520,8 +1549,8 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
               <div className="flex flex-wrap gap-2 mt-4">
                 <button
                   type="button"
-                  onClick={refreshStorageInfo}
-                  className="px-4 py-2 bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 rounded-xl text-xs font-bold transition"
+                  onClick={() => { refreshStorageInfo(); toast.info('Storage usage refreshed'); }}
+                  className="min-h-[44px] px-4 bg-[#F6F5F1] hover:bg-[#EFECE5] dark:bg-[#222520] dark:hover:bg-[#2B2E28] border border-[#E2DFD7] dark:border-[#2D302A] text-[#1C1D1A] dark:text-[#ECEBE6] rounded-xl text-xs font-semibold transition-colors cursor-pointer"
                 >
                   Refresh
                 </button>
@@ -1529,83 +1558,79 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
             </>
           );
         })() : (
-          <div className="text-xs text-stone-500 italic">
+          <div className="text-xs text-[#7C7A72] dark:text-[#82817A]">
             Storage info unavailable in this browser.
           </div>
         )}
-      </div>
+      </section>
 
-      <div className="bg-white dark:bg-stone-900 rounded-3xl p-5 sm:p-6 border border-stone-200 dark:border-stone-800 shadow-xs">
-        <div className="flex items-center gap-2.5 pb-4 mb-4 border-b border-stone-200 dark:border-stone-800">
-          <div className="p-2 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 rounded-xl">
-            <Save className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-base font-bold text-stone-900 dark:text-stone-100">
+      {/* ---------------- BACKUP & RESTORE ---------------- */}
+      <section className="bg-white dark:bg-[#1A1C19] rounded-2xl p-4 sm:p-6 border border-[#E2DFD7] dark:border-[#2D302A]">
+        <div className="pb-4 mb-5 border-b border-[#E2DFD7] dark:border-[#2D302A]">
+          <div className="flex items-center gap-2">
+            <Save className="w-4 h-4 text-[#1B4D3E] dark:text-[#6BB68E]" />
+            <h2 className="text-base font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">
               Offline Backup &amp; Restore
             </h2>
-            <p className="text-xs text-stone-500 font-medium">
-              Download JSON backup files to transfer between phones and computers
-            </p>
           </div>
+          <p className="text-xs text-[#5C5B55] dark:text-[#A6A59D] mt-0.5">
+            Save or transfer your complete timetable across phones and computers
+          </p>
         </div>
 
-        <div className="flex flex-wrap gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           <button
             type="button"
             onClick={handleExportBackup}
-            className="flex-1 min-w-[140px] min-h-[44px] px-4 py-2.5 bg-emerald-800 hover:bg-emerald-900 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-xs transition"
+            className="min-h-[46px] px-4 bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] dark:hover:bg-[#5CA880] text-white dark:text-[#0B1610] rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
-            <Download className="w-4 h-4" />
+            <Download className="w-4 h-4 shrink-0" />
             <span>Download (.json)</span>
           </button>
 
           <button
             type="button"
             onClick={handleShareBackup}
-            className="flex-1 min-w-[140px] min-h-[44px] px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-xs transition"
-            title="Share the backup file via WhatsApp, Gmail, Drive, Telegram, etc."
+            className="min-h-[46px] px-4 bg-[#E6F0EC] hover:bg-[#D7E8E1] dark:bg-[#192C23] dark:hover:bg-[#213B2F] border border-[#C6DDD3] dark:border-[#264234] text-[#1B4D3E] dark:text-[#6BB68E] rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            title="Share the backup file via WhatsApp, Gmail, Drive, or Telegram"
           >
-            <Share2 className="w-4 h-4" />
-            <span>Share to WhatsApp / Drive</span>
+            <Share2 className="w-4 h-4 shrink-0" />
+            <span>Share (.txt / WhatsApp)</span>
           </button>
 
-          <label className="flex-1 min-w-[140px] min-h-[44px] px-4 py-2.5 bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 rounded-xl text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition">
-            <Upload className="w-4 h-4" />
-            <span>Restore Backup File...</span>
+          <label className="min-h-[46px] px-4 bg-[#F6F5F1] hover:bg-[#EFECE5] dark:bg-[#222520] dark:hover:bg-[#2B2E28] border border-[#E2DFD7] dark:border-[#2D302A] text-[#1C1D1A] dark:text-[#ECEBE6] rounded-xl text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors">
+            <Upload className="w-4 h-4 shrink-0" />
+            <span>Restore Backup...</span>
             <input type="file" accept=".json,application/json,.txt,text/plain" onChange={handleImportBackup} className="hidden" />
           </label>
         </div>
 
-        <div className="mt-3 p-3 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-900/60 rounded-xl text-[11px] text-sky-900 dark:text-sky-200 leading-relaxed">
-          <b>Tip:</b> On Android, tap <b>Share to WhatsApp / Drive</b> to send the backup directly without downloading first.
-The shared file uses a <b>.txt</b> extension so Android accepts it — that's normal, and it imports fine.
-To restore, save the file from WhatsApp/Drive to your phone, then tap <b>Restore Backup File</b>.
-        </div>
-      </div>
+        <p className="mt-3 text-xs text-[#5C5B55] dark:text-[#A6A59D] leading-relaxed">
+          Shared backups use a <strong className="font-mono text-[#1C1D1A] dark:text-[#ECEBE6]">.txt</strong> extension so Android's share sheet accepts them without blocking. Both <strong className="font-mono text-[#1C1D1A] dark:text-[#ECEBE6]">.json</strong> and <strong className="font-mono text-[#1C1D1A] dark:text-[#ECEBE6]">.txt</strong> files restore directly.
+        </p>
+      </section>
 
-      <div className="bg-rose-50 dark:bg-rose-950/20 rounded-3xl p-5 sm:p-6 border border-rose-200 dark:border-rose-900/60">
+      {/* ---------------- DANGER ZONE ---------------- */}
+      <section className="bg-[#FDF2F2] dark:bg-[#2A1818] rounded-2xl p-4 sm:p-6 border border-[#FECACA] dark:border-[#5C2323]">
         <div className="flex items-start gap-3">
-          <div className="p-2 bg-rose-100 dark:bg-rose-900/60 text-rose-700 dark:text-rose-300 rounded-xl shrink-0">
-            <AlertTriangle className="w-5 h-5" />
-          </div>
+          <AlertTriangle className="w-5 h-5 text-[#991B1B] dark:text-[#FCA5A5] shrink-0 mt-0.5" />
           <div className="flex-1">
-            <h3 className="text-sm font-bold text-rose-900 dark:text-rose-200">
-              Danger Zone — Reset All Timetables
+            <h3 className="text-sm font-bold text-[#991B1B] dark:text-[#FCA5A5]">
+              Danger Zone · Reset All Timetables
             </h3>
-            <p className="text-xs text-rose-700 dark:text-rose-300 mt-1 leading-relaxed">
-              This will permanently delete all classes, teachers, periods, and schedules, resetting TimetableGrid to its default state. Please export a backup first if you need this data.
+            <p className="text-xs text-[#991B1B]/90 dark:text-[#FCA5A5]/90 mt-1 leading-relaxed">
+              Permanently clears all classes, teachers, periods, and schedules back to defaults. Export a backup first if you need this data.
             </p>
             <button
               type="button"
               onClick={handleResetEverything}
-              className="mt-3 px-4 py-2 bg-rose-700 hover:bg-rose-800 text-white rounded-xl text-xs font-bold transition"
+              className="mt-3 min-h-[44px] px-4 bg-[#B91C1C] hover:bg-[#991B1B] text-white rounded-xl text-xs font-semibold transition-colors cursor-pointer"
             >
               Reset Everything to Defaults
             </button>
           </div>
         </div>
-      </div>
+      </section>
 
       <ConfirmModal
         isOpen={confirmState.isOpen}

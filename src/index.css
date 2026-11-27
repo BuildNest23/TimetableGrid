@@ -2,41 +2,64 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme {
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
 @layer base {
   :root {
     --primary: #1B4D3E;
-    --primary-container: #D5E5D7;
+    --primary-hover: #153D31;
+    --primary-container: #E6F0EC;
     --on-primary: #FFFFFF;
-    --surface: #F8F9FA;
+    --surface: #F6F5F1;
     --surface-container: #FFFFFF;
-    --surface-variant: #EFEBE2;
-    --outline: #DAD3C3;
+    --surface-variant: #EFECE5;
+    --outline: #E2DFD7;
+    --text-primary: #1C1D1A;
+    --text-secondary: #5C5B55;
+    --text-muted: #7C7A72;
   }
 
   .dark {
     --primary: #4E9670;
-    --primary-container: #1D3123;
-    --on-primary: #0E1B14;
-    --surface: #121212;
-    --surface-container: #1E1E1E;
-    --surface-variant: #2A261F;
-    --outline: #3A3527;
+    --primary-hover: #5CA880;
+    --primary-container: #192C23;
+    --on-primary: #0B1610;
+    --surface: #111210;
+    --surface-container: #1A1C19;
+    --surface-variant: #222520;
+    --outline: #2D302A;
+    --text-primary: #ECEBE6;
+    --text-secondary: #A6A59D;
+    --text-muted: #82817A;
   }
 
   body {
     -webkit-tap-highlight-color: transparent;
     user-select: none;
     overscroll-behavior-y: contain;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
   input, textarea, select {
     user-select: auto;
   }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
 }
 
 /* Safe area padding for Android gesture navigation and notches */
 .pb-safe {
-  padding-bottom: env(safe-area-inset-bottom, 16px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 .pt-safe {

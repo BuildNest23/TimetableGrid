@@ -1,6 +1,9 @@
-import { useBackClose } from '../hooks/useBackClose';
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
+import { useBackClose } from '../hooks/useBackClose';
 import { useTimetable } from '../context/TimetableContext';
+import { useToast } from '../context/ToastContext';
+import { useShare } from '../context/ShareContext';
 import { usePersistentState } from '../hooks/usePersistentState';
 import {
   buildClassCardHTML,
@@ -41,36 +44,30 @@ export const ViewTimetablesView: React.FC = () => {
     getLeavesForDate,
     getTeacherTotalPeriods
   } = useTimetable();
+  const toast = useToast();
+  const { saveCanvasPng, shareCanvasPng } = useShare();
 
   const [search, setSearch] = useState<string>('');
-  // Simple on/off: show the small gray Friday time under the Normal time on cards
   const [showFridayOnCards, setShowFridayOnCards] = usePersistentState<boolean>('utShowFridayOnCards', true);
   const [popupItem, setPopupItem] = useState<PopupItem | null>(null);
   const [history, setHistory] = useState<PopupItem[]>([]);
 
   // Live real-time clock to highlight running period
   const now = useNow(10000);
-  const liveStatus = useMemo(() => {
-    return getLiveScheduleStatus(data, now);
-  }, [data, now]);
+  const liveStatus = useMemo(() => getLiveScheduleStatus(data, now), [data, now]);
 
-  // Shared timings result using getPeriodTimes helper
-  const timings = useMemo(() => {
-    return getPeriodTimes(data);
-  }, [data]);
+  // Shared timings result
+  const timings = useMemo(() => getPeriodTimes(data), [data]);
 
-  // Strip toggle: "Normal" | "Friday" (per-visit only, not stored)
-  // Only shown if Friday timings are enabled and at least one period differs (or break/assembly differs)
   const showStripToggle = useMemo(() => {
     return timings.fridayEnabled && (timings.hasDifferingPeriods || timings.hasAnyDifference);
   }, [timings]);
 
-  // Default: on Friday (the day set in fridayTimings.dayIndex), strip opens on "Friday". On other days "Normal".
   const [stripTimingMode, setStripTimingMode] = useState<'normal' | 'friday'>(() => {
     const ft = data.fridayTimings;
     if (ft && ft.enabled) {
       const jsDay = new Date().getDay();
-      const todayIndex = jsDay === 0 ? 6 : jsDay - 1; // 0=Mon ... 4=Fri
+      const todayIndex = jsDay === 0 ? 6 : jsDay - 1;
       const targetDayIndex = typeof ft.dayIndex === 'number' ? ft.dayIndex : 4;
       if (todayIndex === targetDayIndex) {
         return 'friday';
@@ -83,8 +80,6 @@ export const ViewTimetablesView: React.FC = () => {
   const [isPrinting, setIsPrinting] = useState<boolean>(false);
   const [isSavingImage, setIsSavingImage] = useState<boolean>(false);
   const [isSharing, setIsSharing] = useState<boolean>(false);
-  const [toast, setToast] = useState<string | null>(null);
-  const toastTimeoutRef = useRef<number | null>(null);
 
   // Preview sizing
   const previewContainerRef = useRef<HTMLDivElement | null>(null);
@@ -94,17 +89,6 @@ export const ViewTimetablesView: React.FC = () => {
   // Focus management
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const lastFocusedElementRef = useRef<HTMLElement | null>(null);
-
-  const showToast = useCallback((msg: string) => {
-    if (toastTimeoutRef.current) {
-      window.clearTimeout(toastTimeoutRef.current);
-    }
-    setToast(msg);
-    toastTimeoutRef.current = window.setTimeout(() => {
-      setToast(null);
-      toastTimeoutRef.current = null;
-    }, 2400);
-  }, []);
 
   // Filtered classes
   const query = search.trim().toLowerCase();
@@ -168,7 +152,6 @@ export const ViewTimetablesView: React.FC = () => {
   }, [data.classes, filteredClasses]);
 
   // Break and Period groupings for School Timings strip grid
-  // Affects ONLY the timings strip on the View page. Does NOT affect cards.
   const timingsLayout = useMemo(() => {
     const isFriday = stripTimingMode === 'friday';
     const breakInfo = isFriday ? timings.fridayBreak : timings.normalBreak;
@@ -192,15 +175,9 @@ export const ViewTimetablesView: React.FC = () => {
       ? `${breakInfo.label.toUpperCase()} · ${breakInfo.time}`
       : breakInfo.label.toUpperCase();
 
-    return {
-      hasBreak,
-      breakText,
-      group1,
-      group2
-    };
+    return { hasBreak, breakText, group1, group2 };
   }, [data.periods, stripTimingMode, timings]);
 
-  // Open modal from card tile
   const openClassPopup = (className: string) => {
     lastFocusedElementRef.current = document.activeElement as HTMLElement | null;
     setHistory([]);
@@ -219,31 +196,22 @@ export const ViewTimetablesView: React.FC = () => {
     setPopupItem({ type: 'period', id: periodNum });
   };
 
-  // Close modal
   const closePopup = useCallback(() => {
     setPopupItem(null);
     setHistory([]);
   }, []);
-  // Phone Back button closes the popup instead of leaving the app
   useBackClose(!!popupItem, closePopup);
 
-  // Navigate to teacher chip from class/period popup
   const navigateToTeacher = (t: string) => {
-    if (popupItem) {
-      setHistory(prev => [...prev, popupItem]);
-    }
+    if (popupItem) setHistory(prev => [...prev, popupItem]);
     setPopupItem({ type: 'teacher', id: t });
   };
 
-  // Navigate to class chip from teacher popup
   const navigateToClass = (cName: string) => {
-    if (popupItem) {
-      setHistory(prev => [...prev, popupItem]);
-    }
+    if (popupItem) setHistory(prev => [...prev, popupItem]);
     setPopupItem({ type: 'class', id: cName });
   };
 
-  // Back button for chip navigation
   const handleBack = () => {
     if (history.length === 0) return;
     const nextHistory = [...history];
@@ -252,7 +220,6 @@ export const ViewTimetablesView: React.FC = () => {
     setPopupItem(prevItem);
   };
 
-  // Current item index & sibling navigation
   const { currentIndex, prevItem, nextItem } = useMemo(() => {
     if (!popupItem) return { currentIndex: -1, prevItem: null, nextItem: null };
 
@@ -280,7 +247,6 @@ export const ViewTimetablesView: React.FC = () => {
       };
     }
 
-    // Period navigation
     const pNum = typeof popupItem.id === 'number' ? popupItem.id : Number(popupItem.id);
     const idx = data.periods.indexOf(pNum);
     if (idx === -1) return { currentIndex: -1, prevItem: null, nextItem: null };
@@ -293,7 +259,7 @@ export const ViewTimetablesView: React.FC = () => {
     };
   }, [popupItem, filteredClasses, filteredTeachers, data.periods]);
 
-  // Keyboard navigation: Esc to close, Left/Right arrow keys for prev/next
+  // Keyboard navigation
   useEffect(() => {
     if (!popupItem) return;
 
@@ -344,7 +310,7 @@ export const ViewTimetablesView: React.FC = () => {
     return () => observer.disconnect();
   }, [popupItem]);
 
-  // Data used for the popup cards: when the checkbox is off, Friday times are removed
+  // Data used for popup cards: when unchecked, Friday times are omitted
   const cardData = useMemo(() => {
     if (showFridayOnCards || !data.fridayTimings) return data;
     return {
@@ -359,7 +325,6 @@ export const ViewTimetablesView: React.FC = () => {
     };
   }, [data, showFridayOnCards]);
 
-  // Active item's card HTML (always shows both times, independent of strip toggle)
   const cardHtml = useMemo(() => {
     if (!popupItem) return '';
     if (popupItem.type === 'class') {
@@ -368,7 +333,6 @@ export const ViewTimetablesView: React.FC = () => {
     if (popupItem.type === 'teacher') {
       return buildTeacherCardHTML(cardData, String(popupItem.id), teacherPeriodSummary);
     }
-    // Period card
     const periodNum = typeof popupItem.id === 'number' ? popupItem.id : Number(popupItem.id);
     return buildPeriodCardHTML(cardData, periodNum, {
       getLeavesForDate,
@@ -376,20 +340,17 @@ export const ViewTimetablesView: React.FC = () => {
     });
   }, [popupItem, cardData, teacherPeriodSummary, getLeavesForDate, getTeacherTotalPeriods]);
 
-  // Full document HTML for the iframe
   const iframeDocHtml = useMemo(() => {
     if (!cardHtml) return '';
     return buildCardDocumentHTML(cardHtml);
   }, [cardHtml]);
 
-  // Teacher free periods count
   const teacherFreePeriods = useMemo(() => {
     if (!popupItem || popupItem.type !== 'teacher') return 0;
     const t = String(popupItem.id);
     return data.periods.filter((_, pi) => teacherPeriodSummary(t, pi) === 'Free').length;
   }, [popupItem, data.periods, teacherPeriodSummary]);
 
-  // Related chips for horizontal scrollable chip bar
   const relatedChips = useMemo(() => {
     if (!popupItem) return [];
 
@@ -428,7 +389,6 @@ export const ViewTimetablesView: React.FC = () => {
       return Array.from(classes).map(cName => ({ label: cName, type: 'class' as const, id: cName }));
     }
 
-    // Period popup: show free teachers chips
     const periodNum = typeof popupItem.id === 'number' ? popupItem.id : Number(popupItem.id);
     const pIdx = Math.max(0, data.periods.indexOf(periodNum));
     const freeStaff = getFreeTeachersForPeriod(data, pIdx, {
@@ -436,15 +396,47 @@ export const ViewTimetablesView: React.FC = () => {
       getTeacherTotalPeriods
     });
     return freeStaff.map(t => ({ label: t, type: 'teacher' as const, id: t }));
-  }, [popupItem, data, teacherPeriodSummary, getLeavesForDate, getTeacherTotalPeriods]);
+  }, [popupItem, data, getLeavesForDate, getTeacherTotalPeriods]);
+
+  // Build plain-text fallback summary for ShareFallbackModal
+  const buildFallbackSummary = (): string => {
+    if (!popupItem) return '';
+    const school = data.schoolName || 'School Timetable';
+    if (popupItem.type === 'class') {
+      const cls = data.classes.find(c => c[0] === popupItem.id);
+      const lines = [`${school} — Class ${popupItem.id}`];
+      if (cls?.[1]) lines.push(`Incharge: ${cls[1]}`);
+      data.periods.forEach((p, pi) => {
+        const sub = cls?.[3]?.[pi] || '—';
+        const tea = cls?.[4]?.[pi] || '—';
+        lines.push(`P${p}: ${sub}${tea && tea !== '—' ? ` (${tea})` : ''}`);
+      });
+      return lines.join('\n');
+    }
+    if (popupItem.type === 'teacher') {
+      const t = String(popupItem.id);
+      const lines = [`${school} — ${t}`];
+      data.periods.forEach((p, pi) => {
+        lines.push(`P${p}: ${teacherPeriodSummary(t, pi)}`);
+      });
+      return lines.join('\n');
+    }
+    const pNum = typeof popupItem.id === 'number' ? popupItem.id : Number(popupItem.id);
+    const pIdx = Math.max(0, data.periods.indexOf(pNum));
+    const lines = [`${school} — Period ${pNum}`];
+    data.classes.forEach(c => {
+      const sub = c[3]?.[pIdx] || '—';
+      const tea = c[4]?.[pIdx] || '—';
+      lines.push(`${c[0]}: ${sub}${tea && tea !== '—' ? ` (${tea})` : ''}`);
+    });
+    return lines.join('\n');
+  };
 
   // Actions: Print, Save Image, Share
   const handlePrint = () => {
     if (!popupItem || !cardHtml) return;
     setIsPrinting(true);
     try {
-      // Fixed full-page A4 portrait sheet so the card stretches to fill the whole page
-      // (same layout as the card preview), instead of collapsing to its content height.
       const sheet = `<div style="width:100%; height:var(--page-h, 281mm); max-height:var(--page-h, 281mm); overflow:hidden; display:flex; flex-direction:column;">${cardHtml}</div>`;
       const printTitle = popupItem.type === 'class'
         ? `Class ${popupItem.id} Timetable`
@@ -454,14 +446,12 @@ export const ViewTimetablesView: React.FC = () => {
       triggerPrint(sheet, { orientation: 'portrait', title: `${printTitle}${data.schoolName ? ' - ' + data.schoolName : ''}` });
     } catch (err) {
       console.error('Print error:', err);
-      showToast('Failed to start print.');
+      toast.error('Failed to start print.');
     } finally {
-      setTimeout(() => setIsPrinting(false), 500);
+      window.setTimeout(() => setIsPrinting(false), 500);
     }
   };
 
-  // Convert card HTML into well-formed XHTML (SVG foreignObject is strict XML:
-  // an unclosed <img>/<br> or a stray entity makes the image fail to load).
   const toXhtml = (html: string): string => {
     try {
       const doc = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
@@ -472,7 +462,6 @@ export const ViewTimetablesView: React.FC = () => {
     }
   };
 
-  // Rasterises the on-screen card HTML. Always settles (never hangs): resolves null on any failure.
   const renderCardCanvas = (): Promise<HTMLCanvasElement | null> => {
     if (!cardHtml) return Promise.resolve(null);
 
@@ -520,11 +509,9 @@ export const ViewTimetablesView: React.FC = () => {
     });
   };
 
-  // Canvas for the current popup: the card look first, the app's built-in canvas renderer as a fallback
   const getExportCanvas = async (): Promise<HTMLCanvasElement | null> => {
     const fromCard = await renderCardCanvas();
     if (fromCard) {
-      // Make sure the canvas is exportable (not tainted)
       try { fromCard.toDataURL('image/png').length; return fromCard; } catch { /* fall through */ }
     }
     if (popupItem && (popupItem.type === 'class' || popupItem.type === 'teacher')) {
@@ -550,59 +537,17 @@ export const ViewTimetablesView: React.FC = () => {
     return `${data.schoolName || 'School'} - Period ${popupItem.id}.png`;
   };
 
-  const blobToBase64 = (blob: Blob): Promise<string> =>
-    new Promise((res, rej) => {
-      const r = new FileReader();
-      r.onload = () => {
-        const str = String(r.result || '');
-        const i = str.indexOf(',');
-        res(i >= 0 ? str.slice(i + 1) : str);
-      };
-      r.onerror = () => rej(r.error);
-      r.readAsDataURL(blob);
-    });
-
-  const canvasToBlob = (canvas: HTMLCanvasElement): Promise<Blob | null> =>
-    new Promise(res => {
-      let done = false;
-      const t = setTimeout(() => { if (!done) { done = true; res(null); } }, 8000);
-      try {
-        canvas.toBlob(b => { if (!done) { done = true; clearTimeout(t); res(b); } }, 'image/png');
-      } catch {
-        if (!done) { done = true; clearTimeout(t); res(null); }
-      }
-    });
-
-  const browserDownload = (blob: Blob, fileName: string) => {
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.download = fileName;
-    link.href = url;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(url), 3000);
-  };
-
   const handleSaveImage = async () => {
     if (!popupItem) return;
     setIsSavingImage(true);
     try {
       const canvas = await getExportCanvas();
       if (!canvas) throw new Error('Canvas generation failed');
-      const blob = await canvasToBlob(canvas);
-      if (!blob) throw new Error('Blob generation failed');
-      const fileName = getFileName();
-
-      if (window.AndroidImage && typeof window.AndroidImage.saveBase64Image === 'function') {
-        window.AndroidImage.saveBase64Image(await blobToBase64(blob), fileName);
-      } else {
-        browserDownload(blob, fileName);
-      }
-      showToast('Image saved.');
+      const ok = await saveCanvasPng(canvas, getFileName());
+      if (!ok) toast.error('Failed to save image.');
     } catch (err) {
       console.error('Save image error:', err);
-      showToast('Failed to save image.');
+      toast.error('Failed to save image.');
     } finally {
       setIsSavingImage(false);
     }
@@ -614,31 +559,21 @@ export const ViewTimetablesView: React.FC = () => {
     try {
       const canvas = await getExportCanvas();
       if (!canvas) throw new Error('Canvas generation failed');
-      const blob = await canvasToBlob(canvas);
-      if (!blob) throw new Error('Blob generation failed');
       const fileName = getFileName();
       const title = fileName.replace('.png', '');
-
-      if (window.AndroidShare && typeof window.AndroidShare.shareBase64Image === 'function') {
-        window.AndroidShare.shareBase64Image(await blobToBase64(blob), fileName, title);
-        return;
+      const ok = await shareCanvasPng({
+        canvas,
+        fileName,
+        title,
+        fallbackText: buildFallbackSummary(),
+      });
+      if (!ok) {
+        // User cancelled or couldn't generate blob
       }
-
-      const file = new File([blob], fileName, { type: 'image/png' });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({ files: [file], title });
-        showToast('Shared successfully.');
-      } else if (window.AndroidImage && typeof window.AndroidImage.saveBase64Image === 'function') {
-        window.AndroidImage.saveBase64Image(await blobToBase64(blob), fileName);
-        showToast('Image saved.');
-      } else {
-        browserDownload(blob, fileName);
-        showToast('Image saved.');
-      }
-    } catch (err: any) {
-      if (err?.name !== 'AbortError') {
+    } catch (err: unknown) {
+      if ((err as Error)?.name !== 'AbortError') {
         console.error('Share error:', err);
-        showToast('Failed to share.');
+        toast.error('Failed to share.');
       }
     } finally {
       setIsSharing(false);
@@ -659,32 +594,31 @@ export const ViewTimetablesView: React.FC = () => {
         type="button"
         onClick={() => openPeriodPopup(item.period)}
         aria-label={`Open Period ${item.period}${isRunningNow ? ' (Running now)' : ''}`}
-        className={`w-full flex flex-col items-center justify-center p-3 sm:p-3.5 rounded-2xl text-center shadow-2xs transition cursor-pointer active:scale-98 group relative ${
+        className={`w-full min-h-[60px] flex flex-col items-center justify-center px-3 py-3 rounded-xl text-center transition-colors cursor-pointer group ${
           isRunningNow
-            ? 'bg-emerald-50 dark:bg-emerald-950/40 border-2 border-emerald-500 ring-2 ring-emerald-500/20 shadow-emerald-500/10'
-            : 'bg-stone-50 dark:bg-stone-800/80 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 border border-stone-200 dark:border-stone-700/80 hover:border-emerald-500/60'
+            ? 'bg-[#E6F0EC] dark:bg-[#192C23] border border-[#1B4D3E] dark:border-[#4E9670]'
+            : 'bg-[#F6F5F1] dark:bg-[#222520] hover:bg-[#EFECE5] dark:hover:bg-[#2B2E28] border border-[#E2DFD7] dark:border-[#2D302A]'
         }`}
       >
         <div className="flex items-center gap-1.5 flex-wrap justify-center">
-          <span className={`text-xs sm:text-sm font-bold transition ${
+          <span className={`text-xs sm:text-sm font-bold tabular-nums transition-colors ${
             isRunningNow
-              ? 'text-emerald-900 dark:text-emerald-200'
-              : 'text-stone-800 dark:text-stone-200 group-hover:text-emerald-700 dark:group-hover:text-emerald-400'
+              ? 'text-[#1B4D3E] dark:text-[#6BB68E]'
+              : 'text-[#1C1D1A] dark:text-[#ECEBE6] group-hover:text-[#1B4D3E] dark:group-hover:text-[#6BB68E]'
           }`}>
             Period {item.period}
           </span>
           {isRunningNow && (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-700 text-white shadow-2xs">
-              <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-              NOW{liveStatus.remainingMinutes > 0 ? ` · ${liveStatus.remainingMinutes}m left` : ''}
+            <span className="text-[11px] font-bold uppercase tracking-wider text-[#1B4D3E] dark:text-[#6BB68E] tabular-nums">
+              · Live{liveStatus.remainingMinutes > 0 ? ` (${liveStatus.remainingMinutes}m)` : ''}
             </span>
           )}
         </div>
         <div className="mt-1 text-center">
-          <span className={`text-xs font-medium break-words ${
+          <span className={`text-xs font-mono tabular-nums break-words ${
             isRunningNow
-              ? 'text-emerald-700 dark:text-emerald-300 font-semibold'
-              : 'text-stone-500 dark:text-stone-400'
+              ? 'text-[#1B4D3E] dark:text-[#A3D9BB] font-semibold'
+              : 'text-[#5C5B55] dark:text-[#A6A59D]'
           }`}>
             {timeDisplay}
           </span>
@@ -693,7 +627,7 @@ export const ViewTimetablesView: React.FC = () => {
     );
   };
 
-  // Render a group of period tiles in a 2-column grid, with odd tile centered at same column width
+  // Render a group of period tiles in a 2-column grid (4 columns on wide screens), odd tile centered on 2-col
   const renderPeriodGrid = (items: PeriodTimeInfo[]) => {
     if (items.length === 0) return null;
 
@@ -703,21 +637,20 @@ export const ViewTimetablesView: React.FC = () => {
     }
 
     return (
-      <div className="space-y-2.5 sm:space-y-3">
+      <div className="space-y-2.5">
         {rows.map((row, rIdx) => {
           if (row.length === 2) {
             return (
-              <div key={rIdx} className="grid grid-cols-2 gap-2.5 sm:gap-3">
+              <div key={rIdx} className="grid grid-cols-2 gap-2.5">
                 {renderPeriodTile(row[0])}
                 {renderPeriodTile(row[1])}
               </div>
             );
           }
-          // Odd tile sitting alone on its row, centred under the two tiles above it with the same width as one column tile
           return (
-            <div key={rIdx} className="grid grid-cols-2 gap-2.5 sm:gap-3">
+            <div key={rIdx} className="grid grid-cols-2 gap-2.5">
               <div className="col-span-2 flex justify-center">
-                <div className="w-[calc(50%-0.3125rem)] sm:w-[calc(50%-0.375rem)]">
+                <div className="w-[calc(50%-0.3125rem)]">
                   {renderPeriodTile(row[0])}
                 </div>
               </div>
@@ -729,123 +662,111 @@ export const ViewTimetablesView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4 sm:space-y-6 pb-24">
+    <div className="space-y-5">
       {/* ---------------- A) HEADER CARD ---------------- */}
-      <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-3xl p-5 shadow-xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h1 className="text-xl sm:text-2xl font-bold font-serif text-stone-900 dark:text-stone-100">
-              {data.schoolName || 'School Timetable'}
-            </h1>
-            <p className="text-xs sm:text-sm text-stone-500 dark:text-stone-400 mt-1">
-              {data.academicYear || 'Academic Year'} · {data.classes.length} classes · {data.teachers.length} teachers · {data.periods.length} periods
-            </p>
-          </div>
+      <section className="bg-white dark:bg-[#1A1C19] border border-[#E2DFD7] dark:border-[#2D302A] rounded-2xl p-4 sm:p-5 space-y-4">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#1C1D1A] dark:text-[#ECEBE6]">
+            {data.schoolName || 'School Timetable'}
+          </h1>
+          <p className="text-xs sm:text-sm text-[#5C5B55] dark:text-[#A6A59D] mt-1 tabular-nums">
+            {data.academicYear || 'Academic Year'} · {data.classes.length} classes · {data.teachers.length} teachers · {data.periods.length} periods
+          </p>
         </div>
 
-        {/* Search box filtering both lists live */}
         <div className="relative">
-          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-stone-400" />
+          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[#7C7A72] dark:text-[#82817A] pointer-events-none" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search class or teacher"
-            className="w-full pl-10 pr-9 py-2.5 bg-stone-50 dark:bg-stone-800/70 border border-stone-200 dark:border-stone-700/80 rounded-2xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600 dark:focus:ring-emerald-500 text-stone-900 dark:text-stone-100 transition placeholder:text-stone-400"
+            placeholder="Search class, section, or teacher..."
+            className="w-full min-h-[44px] pl-10 pr-11 py-2.5 bg-[#F6F5F1] dark:bg-[#222520] border border-[#E2DFD7] dark:border-[#2D302A] rounded-xl text-sm text-[#1C1D1A] dark:text-[#ECEBE6] placeholder:text-[#7C7A72] dark:placeholder:text-[#82817A] focus:outline-none focus:border-[#1B4D3E] dark:focus:border-[#4E9670] transition-colors"
           />
           {search && (
             <button
               type="button"
               onClick={() => setSearch('')}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-600 dark:hover:text-stone-200 p-1 rounded-full transition"
+              className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center text-[#7C7A72] hover:text-[#1C1D1A] dark:hover:text-[#ECEBE6] rounded-lg transition-colors"
               aria-label="Clear search"
             >
               <X className="w-4 h-4" />
             </button>
           )}
         </div>
-      </div>
+      </section>
 
       {/* ---------------- B) SCHOOL TIMINGS CARD ---------------- */}
-      <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-3xl p-5 shadow-xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <section className="bg-white dark:bg-[#1A1C19] border border-[#E2DFD7] dark:border-[#2D302A] rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <div className="p-1.5 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 rounded-xl">
-              <Clock className="w-4 h-4" />
-            </div>
-            <h2 className="text-base font-bold text-stone-900 dark:text-stone-100">School Timings</h2>
+            <Clock className="w-4 h-4 text-[#1B4D3E] dark:text-[#6BB68E] shrink-0" />
+            <h2 className="text-base font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">
+              School Timings
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            {showStripToggle && (
+              <div className="inline-flex items-center p-1 bg-[#EFECE5] dark:bg-[#222520] rounded-xl border border-[#E2DFD7] dark:border-[#2D302A]">
+                <button
+                  type="button"
+                  onClick={() => setStripTimingMode('normal')}
+                  className={`min-h-[36px] px-3.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    stripTimingMode === 'normal'
+                      ? 'bg-[#1B4D3E] dark:bg-[#4E9670] text-white dark:text-[#0B1610]'
+                      : 'text-[#5C5B55] dark:text-[#A6A59D] hover:text-[#1C1D1A] dark:hover:text-[#ECEBE6]'
+                  }`}
+                >
+                  Normal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStripTimingMode('friday')}
+                  className={`min-h-[36px] px-3.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    stripTimingMode === 'friday'
+                      ? 'bg-[#1B4D3E] dark:bg-[#4E9670] text-white dark:text-[#0B1610]'
+                      : 'text-[#5C5B55] dark:text-[#A6A59D] hover:text-[#1C1D1A] dark:hover:text-[#ECEBE6]'
+                  }`}
+                >
+                  {timings.fridayDayName}
+                </button>
+              </div>
+            )}
+
+            {timings.hasDifferingPeriods && (
+              <label className="min-h-[44px] inline-flex items-center gap-2 cursor-pointer select-none text-xs font-semibold text-[#5C5B55] dark:text-[#A6A59D]">
+                <input
+                  type="checkbox"
+                  checked={showFridayOnCards}
+                  onChange={(e) => setShowFridayOnCards(e.target.checked)}
+                  className="w-4 h-4 accent-[#1B4D3E] dark:accent-[#4E9670] cursor-pointer"
+                />
+                <span>Show {timings.fridayDayName} on cards</span>
+              </label>
+            )}
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-3">
-          {/* 2) VIEW PAGE TIMINGS STRIP TOGGLE: "Normal" | "Friday" */}
-          {/* Shown only if Friday timings are enabled and at least one period differs */}
-          {showStripToggle && (
-            <div className="inline-flex items-center gap-1 p-0.5 bg-stone-100 dark:bg-stone-800 rounded-xl border border-stone-200 dark:border-stone-700 ">
-              <button
-                type="button"
-                onClick={() => setStripTimingMode('normal')}
-                className={`px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                  stripTimingMode === 'normal'
-                    ? 'bg-emerald-800 text-white shadow-xs'
-                    : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
-                }`}
-              >
-                Normal
-              </button>
-              <button
-                type="button"
-                onClick={() => setStripTimingMode('friday')}
-                className={`px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                  stripTimingMode === 'friday'
-                    ? 'bg-emerald-800 text-white shadow-xs'
-                    : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
-                }`}
-              >
-                {timings.fridayDayName}
-              </button>
-            </div>
-          )}
-
-          {/* Show / hide Friday time on the cards */}
-          {timings.hasDifferingPeriods && (
-            <label className="ml-auto flex items-center gap-2 cursor-pointer select-none text-xs font-semibold text-stone-600 dark:text-stone-300">
-              <input
-                type="checkbox"
-                checked={showFridayOnCards}
-                onChange={(e) => setShowFridayOnCards(e.target.checked)}
-                className="w-4 h-4 accent-emerald-700 cursor-pointer"
-              />
-              <span>Show {timings.fridayDayName} on cards</span>
-            </label>
-          )}
-        </div>
-
-        {/* Assembly tile (Normal or Friday time, not tappable) */}
+        {/* Assembly row */}
         {(stripTimingMode === 'friday' ? timings.assemblyTime : timings.normalAssemblyTime) && (
-          <div className="w-full py-2.5 px-4 bg-stone-50 dark:bg-stone-800/80 border border-stone-200 dark:border-stone-700/80 rounded-2xl text-center select-none shadow-2xs">
-            <span className="text-xs font-bold text-stone-800 dark:text-stone-200">
+          <div className="w-full py-2.5 px-4 bg-[#F6F5F1] dark:bg-[#222520] border border-[#E2DFD7] dark:border-[#2D302A] rounded-xl text-center select-none">
+            <span className="text-xs font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">
               Assembly
             </span>
-            <span className="text-xs font-medium text-stone-500 dark:text-stone-400 ml-1.5">
+            <span className="text-xs font-mono tabular-nums text-[#5C5B55] dark:text-[#A6A59D] ml-1.5">
               · {stripTimingMode === 'friday' ? timings.assemblyTime : timings.normalAssemblyTime}
             </span>
           </div>
         )}
 
-        {/* Timings 2-Column Grid (Group 1, Break Line if set, Group 2) */}
-        <div className="space-y-3">
+        {/* Period grid */}
+        <div className="space-y-2.5">
           {renderPeriodGrid(timingsLayout.group1)}
 
           {timingsLayout.hasBreak && (
-            <div
-              className="w-full py-2.5 px-4 rounded-xl border border-dashed border-amber-300 dark:border-amber-800/80 bg-amber-50/50 dark:bg-amber-950/20 text-center select-none shadow-2xs relative overflow-hidden"
-              style={{
-                backgroundImage:
-                  'repeating-linear-gradient(45deg, rgba(217, 119, 6, 0.08), rgba(217, 119, 6, 0.08) 6px, transparent 6px, transparent 12px)'
-              }}
-            >
-              <span className="text-xs font-bold uppercase tracking-wider text-amber-900 dark:text-amber-300">
+            <div className="w-full py-2.5 px-4 rounded-xl border border-dashed border-[#D9B86C] dark:border-[#6B4B16] bg-[#FEF9EB] dark:bg-[#292214] text-center select-none">
+              <span className="text-xs font-bold uppercase tracking-wider text-[#92400E] dark:text-[#FBBF24] font-mono tabular-nums">
                 {timingsLayout.breakText}
               </span>
             </div>
@@ -856,56 +777,45 @@ export const ViewTimetablesView: React.FC = () => {
           )}
         </div>
 
-        {/* Small hint & notes under the grid */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-stone-100 dark:border-stone-800 text-xs text-stone-500 dark:text-stone-400">
+        {/* Hint & Friday note */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#E2DFD7] dark:border-[#2D302A] text-xs text-[#5C5B55] dark:text-[#A6A59D]">
           <div className="flex items-center gap-1.5">
-            <Info className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <span>Tap a period to see who teaches each class.</span>
+            <Info className="w-3.5 h-3.5 text-[#1B4D3E] dark:text-[#6BB68E] shrink-0" />
+            <span>Tap any period to inspect who teaches each class.</span>
           </div>
-
-          {/* Friday note if Friday mode and note is not empty */}
           {stripTimingMode === 'friday' && timings.fridayNote && (
-            <span className="text-stone-600 dark:text-stone-300 font-medium">
+            <span className="text-[#1C1D1A] dark:text-[#ECEBE6] font-medium">
               {timings.fridayNote}
             </span>
           )}
         </div>
-      </div>
+      </section>
 
       {/* ---------------- C) CLASSES CARD ---------------- */}
-      <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-3xl p-5 shadow-xs space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="p-1.5 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 rounded-xl">
-              <span className="text-xs font-bold px-0.5">Cl</span>
-            </div>
-            <h2 className="text-base font-bold text-stone-900 dark:text-stone-100">Classes</h2>
-          </div>
-          <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-400 border border-stone-200 dark:border-stone-700">
+      <section className="bg-white dark:bg-[#1A1C19] border border-[#E2DFD7] dark:border-[#2D302A] rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="flex items-baseline justify-between gap-3">
+          <h2 className="text-base font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">Classes</h2>
+          <span className="text-xs font-medium text-[#7C7A72] dark:text-[#82817A] tabular-nums">
             {filteredClasses.length} of {data.classes.length}
           </span>
         </div>
 
-        {/* Classes grouped by Section */}
         {filteredClasses.length === 0 ? (
-          <div className="text-center py-10 text-stone-400 dark:text-stone-500 text-sm">
-            No classes found matching "{search}"
+          <div className="text-center py-8 text-[#7C7A72] dark:text-[#82817A] text-sm">
+            No classes match "{search}"
           </div>
         ) : (
-          <div className="space-y-6">
+          <div className="space-y-5">
             {sectionsGrouped.map((section) => (
               <div key={section.name} className="space-y-3">
-                {/* Centred label with lines on both sides */}
                 <div className="flex items-center gap-3">
-                  <div className="flex-1 h-px bg-stone-200 dark:bg-stone-800" />
-                  <span className="text-xs font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400 px-1">
-                    {section.name} {section.isOther ? '' : 'SECTION'}
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#7C7A72] dark:text-[#82817A]">
+                    {section.name}{section.isOther ? '' : ' Section'}
                   </span>
-                  <div className="flex-1 h-px bg-stone-200 dark:bg-stone-800" />
+                  <div className="flex-1 h-px bg-[#E2DFD7] dark:bg-[#2D302A]" />
                 </div>
 
-                {/* Class tiles (equal width grid, text wrapping) */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-2.5">
                   {section.classes.map((cls) => {
                     const cName = cls[0];
                     const incharge = cls[1];
@@ -914,12 +824,12 @@ export const ViewTimetablesView: React.FC = () => {
                         key={cName}
                         type="button"
                         onClick={() => openClassPopup(cName)}
-                        className="p-3.5 text-left rounded-2xl bg-stone-50 dark:bg-stone-800/60 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 border border-stone-200 dark:border-stone-700/80 hover:border-emerald-500/60 transition group cursor-pointer flex flex-col justify-between shadow-2xs space-y-2 active:scale-98 min-h-[76px]"
+                        className="p-3.5 text-left rounded-xl bg-[#F6F5F1] dark:bg-[#222520] hover:bg-[#E6F0EC] dark:hover:bg-[#192C23] border border-[#E2DFD7] dark:border-[#2D302A] hover:border-[#1B4D3E]/50 dark:hover:border-[#4E9670]/60 transition-colors group cursor-pointer flex flex-col justify-between gap-2 min-h-[76px]"
                       >
-                        <div className="font-bold text-sm text-stone-900 dark:text-stone-100 group-hover:text-emerald-700 dark:group-hover:text-emerald-400 transition break-words">
+                        <div className="font-bold text-sm text-[#1C1D1A] dark:text-[#ECEBE6] group-hover:text-[#1B4D3E] dark:group-hover:text-[#6BB68E] transition-colors break-words">
                           {cName}
                         </div>
-                        <div className="text-xs text-stone-500 dark:text-stone-400 font-medium break-words">
+                        <div className="text-xs text-[#5C5B55] dark:text-[#A6A59D] break-words">
                           Incharge: {incharge || '—'}
                         </div>
                       </button>
@@ -930,28 +840,23 @@ export const ViewTimetablesView: React.FC = () => {
             ))}
           </div>
         )}
-      </div>
+      </section>
 
       {/* ---------------- D) TEACHERS CARD ---------------- */}
-      <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-3xl p-5 shadow-xs space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="p-1.5 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 rounded-xl">
-              <span className="text-xs font-bold px-0.5">Tr</span>
-            </div>
-            <h2 className="text-base font-bold text-stone-900 dark:text-stone-100">Teachers</h2>
-          </div>
-          <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-400 border border-stone-200 dark:border-stone-700">
+      <section className="bg-white dark:bg-[#1A1C19] border border-[#E2DFD7] dark:border-[#2D302A] rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="flex items-baseline justify-between gap-3">
+          <h2 className="text-base font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">Teachers</h2>
+          <span className="text-xs font-medium text-[#7C7A72] dark:text-[#82817A] tabular-nums">
             {filteredTeachers.length} of {baseTeachers.length}
           </span>
         </div>
 
         {filteredTeachers.length === 0 ? (
-          <div className="text-center py-10 text-stone-400 dark:text-stone-500 text-sm">
-            No teachers found matching "{search}"
+          <div className="text-center py-8 text-[#7C7A72] dark:text-[#82817A] text-sm">
+            No teachers match "{search}"
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-2.5">
             {filteredTeachers.map((t) => {
               const info = data.teacherInfo[t] || { qual: '', rank: '', desig: '' };
               const teachingCount = data.periods.filter(
@@ -965,257 +870,237 @@ export const ViewTimetablesView: React.FC = () => {
                   key={t}
                   type="button"
                   onClick={() => openTeacherPopup(t)}
-                  className="p-3.5 text-left rounded-2xl bg-stone-50 dark:bg-stone-800/60 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 border border-stone-200 dark:border-stone-700/80 hover:border-emerald-500/60 transition group cursor-pointer flex flex-col justify-between shadow-2xs space-y-2.5 active:scale-98 min-h-[76px]"
+                  className="p-3.5 text-left rounded-xl bg-[#F6F5F1] dark:bg-[#222520] hover:bg-[#E6F0EC] dark:hover:bg-[#192C23] border border-[#E2DFD7] dark:border-[#2D302A] hover:border-[#1B4D3E]/50 dark:hover:border-[#4E9670]/60 transition-colors group cursor-pointer flex flex-col justify-between gap-2.5 min-h-[78px]"
                 >
-                  <div className="flex items-start justify-between gap-1.5 w-full">
-                    <div className="font-bold text-sm text-stone-900 dark:text-stone-100 group-hover:text-emerald-700 dark:group-hover:text-emerald-400 transition break-words">
+                  <div className="w-full">
+                    <div className="font-bold text-sm text-[#1C1D1A] dark:text-[#ECEBE6] group-hover:text-[#1B4D3E] dark:group-hover:text-[#6BB68E] transition-colors break-words">
                       {t}
                     </div>
-                    {subLabel && (
-                      <span className="text-[10px] font-semibold text-stone-500 dark:text-stone-400 px-1.5 py-0.5 rounded-md bg-stone-100 dark:bg-stone-700/60 shrink-0 break-words max-w-[45%] text-right">
-                        {subLabel}
-                      </span>
-                    )}
+                    <div className="text-xs text-[#5C5B55] dark:text-[#A6A59D] mt-0.5 tabular-nums truncate">
+                      {teachingCount}/{totalPeriods} periods{subLabel ? ` · ${subLabel}` : ''}
+                    </div>
                   </div>
 
-                  <div className="w-full space-y-1.5">
-                    <div className="text-xs text-stone-500 dark:text-stone-400 font-medium">
-                      {teachingCount} of {totalPeriods} periods
-                    </div>
-
-                    {/* Row of P small bars: green if teaching, grey if free */}
-                    <div className="flex items-center gap-1 h-1.5 w-full">
-                      {data.periods.map((_, pi) => {
-                        const isTeaching = teacherPeriodSummary(t, pi) !== 'Free';
-                        return (
-                          <div
-                            key={pi}
-                            className={`flex-1 h-full rounded-full transition-colors ${
-                              isTeaching
-                                ? 'bg-emerald-600 dark:bg-emerald-500'
-                                : 'bg-stone-200 dark:bg-stone-700'
-                            }`}
-                          />
-                        );
-                      })}
-                    </div>
+                  {/* Period load bar */}
+                  <div className="flex items-center gap-1 h-1.5 w-full">
+                    {data.periods.map((_, pi) => {
+                      const isTeaching = teacherPeriodSummary(t, pi) !== 'Free';
+                      return (
+                        <div
+                          key={pi}
+                          className={`flex-1 h-full rounded-full transition-colors ${
+                            isTeaching
+                              ? 'bg-[#1B4D3E] dark:bg-[#4E9670]'
+                              : 'bg-[#E2DFD7] dark:bg-[#2D302A]'
+                          }`}
+                        />
+                      );
+                    })}
                   </div>
                 </button>
               );
             })}
           </div>
         )}
-      </div>
+      </section>
 
-      {/* ---------------- 2) POPUP OVERLAY ---------------- */}
-      {popupItem && (
-        <div
-          onClick={(e) => {
-            if (e.target === e.currentTarget) closePopup();
-          }}
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
-        >
+      {/* ---------------- PORTALED A4 CARD POPUP OVERLAY ---------------- */}
+      {typeof document !== 'undefined' && popupItem &&
+        createPortal(
           <div
-            role="dialog"
-            aria-modal="true"
-            className="relative w-full max-w-xl max-h-[calc(100vh-2rem)] bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-3xl shadow-2xl flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) closePopup();
+            }}
+            className="fixed inset-0 z-[100] bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-2.5 sm:p-5"
           >
-            {/* POPUP HEADER */}
-            <div className="px-5 py-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between gap-3 shrink-0 bg-white dark:bg-stone-900">
-              <div className="flex items-center gap-2.5 min-w-0">
-                {/* Back button if navigated from a chip */}
-                {history.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleBack}
-                    className="p-1.5 -ml-1 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 rounded-full transition cursor-pointer"
-                    title="Back"
-                    aria-label="Back"
-                  >
-                    <ArrowLeft className="w-5 h-5" />
-                  </button>
-                )}
-
-                <div className="min-w-0">
-                  <h3 className="text-base sm:text-lg font-bold text-stone-900 dark:text-stone-100 truncate">
-                    {popupItem.type === 'class'
-                      ? `Class ${popupItem.id}`
-                      : popupItem.type === 'teacher'
-                      ? String(popupItem.id)
-                      : `Period ${popupItem.id}`}
-                  </h3>
-                  <p className="text-xs text-stone-500 dark:text-stone-400 truncate">
-                    {popupItem.type === 'class' ? (
-                      <>
-                        Incharge: {data.classes.find(c => c[0] === popupItem.id)?.[1] || '—'} ·{' '}
-                        {currentIndex >= 0 ? currentIndex + 1 : 1} of {filteredClasses.length}
-                      </>
-                    ) : popupItem.type === 'teacher' ? (
-                      <>
-                        {data.teacherInfo[String(popupItem.id)]?.qual || data.teacherInfo[String(popupItem.id)]?.rank || 'Staff'} ·{' '}
-                        {data.periods.length - teacherFreePeriods} of {data.periods.length} periods ·{' '}
-                        {currentIndex >= 0 ? currentIndex + 1 : 1} of {filteredTeachers.length}
-                      </>
-                    ) : (
-                      (() => {
-                        const pNum = typeof popupItem.id === 'number' ? popupItem.id : Number(popupItem.id);
-                        const pIdx = Math.max(0, data.periods.indexOf(pNum));
-                        const curItem = timings.periods[pIdx] || timings.periods[0];
-                        let pTime = curItem.normal || '—';
-                        if (curItem.friday !== null) {
-                          pTime = `${curItem.normal || '—'} / ${curItem.friday}`;
-                        }
-                        return `${pTime} · ${pIdx + 1} of ${data.periods.length} · ${relatedChips.length} free`;
-                      })()
-                    )}
-                  </p>
-                </div>
-              </div>
-
-              {/* Close X Button */}
-              <button
-                ref={closeButtonRef}
-                type="button"
-                onClick={closePopup}
-                className="p-2 text-stone-400 hover:text-stone-600 dark:hover:text-stone-200 rounded-full hover:bg-stone-100 dark:hover:bg-stone-800 transition cursor-pointer shrink-0"
-                aria-label="Close"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* OPTIONAL AMBER NOTICE BAR (Teachers free in 4+ periods) */}
-            {popupItem.type === 'teacher' && teacherFreePeriods >= 4 && (
-              <div className="px-5 py-2.5 bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-900/60 flex items-center gap-2 text-xs font-semibold text-amber-800 dark:text-amber-300 shrink-0">
-                <AlertCircle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                <span>Free in {teacherFreePeriods} of {data.periods.length} periods.</span>
-              </div>
-            )}
-
-            {/* SCROLLABLE BODY */}
-            <div className="flex-1 overflow-y-auto p-4 sm:p-5 flex flex-col items-center">
-              {/* Scaled A4 card preview container */}
-              <div
-                ref={previewContainerRef}
-                className="w-full flex items-center justify-center overflow-hidden py-2 min-h-[300px]"
-              >
-                <div
-                  className="bg-white rounded-lg shadow-md border border-stone-200 dark:border-stone-700 origin-top relative shrink-0 overflow-hidden"
-                  style={{
-                    width: `${794 * previewScale}px`,
-                    height: `${1123 * previewScale}px`,
-                    transform: `scale(1)`
-                  }}
-                >
-                  <iframe
-                    ref={iframeRef}
-                    title="Card Preview"
-                    srcDoc={iframeDocHtml}
-                    className="border-0 pointer-events-none select-none origin-top-left absolute top-0 left-0 max-w-none shrink-0"
-                    style={{
-                      width: '794px',
-                      height: '1123px',
-                      transform: `scale(${previewScale})`,
-                      transformOrigin: 'top left'
-                    }}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* RELATED CHIPS BAR */}
-            {relatedChips.length > 0 && (
-              <div className="px-4 sm:px-5 py-2.5 border-t border-stone-100 dark:border-stone-800 bg-stone-50/60 dark:bg-stone-900/60 shrink-0">
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
-                  <span className="text-[11px] font-semibold text-stone-400 dark:text-stone-500 uppercase tracking-wider shrink-0 mr-1">
-                    {popupItem.type === 'class' ? 'Teachers:' : popupItem.type === 'teacher' ? 'Classes:' : 'Free staff:'}
-                  </span>
-                  {relatedChips.map(chip => (
+            <div
+              role="dialog"
+              aria-modal="true"
+              className="relative w-full max-w-xl max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2.5rem)] bg-white dark:bg-[#1A1C19] border border-[#E2DFD7] dark:border-[#2D302A] rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+            >
+              {/* POPUP HEADER */}
+              <div className="px-4 sm:px-5 py-3 border-b border-[#E2DFD7] dark:border-[#2D302A] flex items-center justify-between gap-2 shrink-0 bg-white dark:bg-[#1A1C19]">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {history.length > 0 && (
                     <button
-                      key={chip.id}
                       type="button"
-                      onClick={() => {
-                        if (chip.type === 'teacher') navigateToTeacher(String(chip.id));
-                        else navigateToClass(String(chip.id));
-                      }}
-                      className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-white dark:bg-stone-800 text-stone-700 dark:text-stone-300 border border-stone-200 dark:border-stone-700 hover:border-emerald-600 hover:text-emerald-700 dark:hover:text-emerald-400 transition shrink-0 cursor-pointer shadow-2xs"
+                      onClick={handleBack}
+                      className="min-h-[44px] min-w-[44px] -ml-2 flex items-center justify-center text-[#5C5B55] dark:text-[#A6A59D] hover:bg-[#EFECE5] dark:hover:bg-[#222520] rounded-xl transition-colors cursor-pointer shrink-0"
+                      title="Back"
+                      aria-label="Back"
                     >
-                      {chip.label}
+                      <ArrowLeft className="w-5 h-5" />
                     </button>
-                  ))}
+                  )}
+
+                  <div className="min-w-0">
+                    <h3 className="text-base font-bold text-[#1C1D1A] dark:text-[#ECEBE6] truncate">
+                      {popupItem.type === 'class'
+                        ? `Class ${popupItem.id}`
+                        : popupItem.type === 'teacher'
+                        ? String(popupItem.id)
+                        : `Period ${popupItem.id}`}
+                    </h3>
+                    <p className="text-xs text-[#5C5B55] dark:text-[#A6A59D] truncate tabular-nums">
+                      {popupItem.type === 'class' ? (
+                        <>
+                          Incharge: {data.classes.find(c => c[0] === popupItem.id)?.[1] || '—'} ·{' '}
+                          {currentIndex >= 0 ? currentIndex + 1 : 1}/{filteredClasses.length}
+                        </>
+                      ) : popupItem.type === 'teacher' ? (
+                        <>
+                          {data.teacherInfo[String(popupItem.id)]?.qual || data.teacherInfo[String(popupItem.id)]?.rank || 'Staff'} ·{' '}
+                          {data.periods.length - teacherFreePeriods}/{data.periods.length} periods ·{' '}
+                          {currentIndex >= 0 ? currentIndex + 1 : 1}/{filteredTeachers.length}
+                        </>
+                      ) : (
+                        (() => {
+                          const pNum = typeof popupItem.id === 'number' ? popupItem.id : Number(popupItem.id);
+                          const pIdx = Math.max(0, data.periods.indexOf(pNum));
+                          const curItem = timings.periods[pIdx] || timings.periods[0];
+                          let pTime = curItem?.normal || '—';
+                          if (curItem?.friday !== null && curItem?.friday) {
+                            pTime = `${curItem.normal || '—'} / ${curItem.friday}`;
+                          }
+                          return `${pTime} · ${pIdx + 1}/${data.periods.length} · ${relatedChips.length} free`;
+                        })()
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  ref={closeButtonRef}
+                  type="button"
+                  onClick={closePopup}
+                  className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center text-[#5C5B55] dark:text-[#A6A59D] hover:text-[#1C1D1A] dark:hover:text-[#ECEBE6] rounded-xl hover:bg-[#EFECE5] dark:hover:bg-[#222520] transition-colors cursor-pointer shrink-0"
+                  aria-label="Close"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* AMBER NOTICE BAR (Teachers free in 4+ periods) */}
+              {popupItem.type === 'teacher' && teacherFreePeriods >= 4 && (
+                <div className="px-4 sm:px-5 py-2.5 bg-[#FEF9EB] dark:bg-[#292214] border-b border-[#FDE68A] dark:border-[#6B4B16] flex items-center gap-2 text-xs font-semibold text-[#92400E] dark:text-[#FBBF24] shrink-0 tabular-nums">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>Free in {teacherFreePeriods} of {data.periods.length} periods.</span>
+                </div>
+              )}
+
+              {/* SCROLLABLE A4 PREVIEW BODY */}
+              <div className="flex-1 overflow-y-auto p-3 sm:p-5 bg-[#F6F5F1] dark:bg-[#111210] flex flex-col items-center">
+                <div
+                  ref={previewContainerRef}
+                  className="w-full flex items-center justify-center overflow-hidden py-1 min-h-[280px]"
+                >
+                  <div
+                    className="bg-white rounded-lg shadow-md border border-[#E2DFD7] dark:border-[#2D302A] origin-top relative shrink-0 overflow-hidden"
+                    style={{
+                      width: `${794 * previewScale}px`,
+                      height: `${1123 * previewScale}px`,
+                    }}
+                  >
+                    <iframe
+                      ref={iframeRef}
+                      title="Card Preview"
+                      srcDoc={iframeDocHtml}
+                      className="border-0 pointer-events-none select-none origin-top-left absolute top-0 left-0 max-w-none shrink-0"
+                      style={{
+                        width: '794px',
+                        height: '1123px',
+                        transform: `scale(${previewScale})`,
+                        transformOrigin: 'top left'
+                      }}
+                    />
+                  </div>
                 </div>
               </div>
-            )}
 
-            {/* POPUP FOOTER ACTIONS & NAV */}
-            <div className="px-5 py-3.5 border-t border-stone-200 dark:border-stone-800 flex flex-col items-center gap-2.5 shrink-0 bg-white dark:bg-stone-900">
-              {/* Action Buttons: Print, Image, Share */}
-              <div className="flex items-center justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={handlePrint}
-                  disabled={isPrinting}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-stone-100 dark:bg-stone-800 hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
-                >
-                  {isPrinting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Printer className="w-3.5 h-3.5" />}
-                  <span>Print</span>
-                </button>
+              {/* RELATED QUICK-JUMP BAR */}
+              {relatedChips.length > 0 && (
+                <div className="px-4 sm:px-5 py-2 border-t border-[#E2DFD7] dark:border-[#2D302A] bg-[#F6F5F1] dark:bg-[#151714] shrink-0">
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+                    <span className="text-[11px] font-bold text-[#7C7A72] dark:text-[#82817A] uppercase tracking-wider shrink-0 mr-1">
+                      {popupItem.type === 'class' ? 'Teachers:' : popupItem.type === 'teacher' ? 'Classes:' : 'Free staff:'}
+                    </span>
+                    {relatedChips.map(chip => (
+                      <button
+                        key={chip.id}
+                        type="button"
+                        onClick={() => {
+                          if (chip.type === 'teacher') navigateToTeacher(String(chip.id));
+                          else navigateToClass(String(chip.id));
+                        }}
+                        className="min-h-[36px] px-3 text-xs font-semibold rounded-lg bg-white dark:bg-[#1A1C19] text-[#1C1D1A] dark:text-[#ECEBE6] border border-[#E2DFD7] dark:border-[#2D302A] hover:border-[#1B4D3E] dark:hover:border-[#4E9670] hover:text-[#1B4D3E] dark:hover:text-[#6BB68E] transition-colors shrink-0 cursor-pointer"
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
-                <button
-                  type="button"
-                  onClick={handleSaveImage}
-                  disabled={isSavingImage}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-stone-100 dark:bg-stone-800 hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
-                >
-                  {isSavingImage ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ImageIcon className="w-3.5 h-3.5" />}
-                  <span>Image</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleShare}
-                  disabled={isSharing}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-semibold transition cursor-pointer shadow-xs disabled:opacity-50"
-                >
-                  {isSharing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Share2 className="w-3.5 h-3.5" />}
-                  <span>Share</span>
-                </button>
-              </div>
-              {/* Prev / Next items */}
-              <div className="flex items-center justify-center gap-6">
+              {/* POPUP FOOTER ACTIONS & PREV/NEXT */}
+              <div className="px-4 sm:px-5 py-3 border-t border-[#E2DFD7] dark:border-[#2D302A] flex items-center justify-between gap-2 shrink-0 bg-white dark:bg-[#1A1C19]">
                 <button
                   type="button"
                   onClick={() => prevItem && setPopupItem(prevItem)}
                   disabled={!prevItem}
-                  className="p-2 rounded-xl text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 disabled:opacity-30 disabled:pointer-events-none transition cursor-pointer"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-[#5C5B55] dark:text-[#A6A59D] hover:bg-[#EFECE5] dark:hover:bg-[#222520] border border-[#E2DFD7] dark:border-[#2D302A] disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
                   title="Previous (Left Arrow)"
                   aria-label="Previous item"
                 >
                   <ChevronLeft className="w-5 h-5" />
                 </button>
+
+                <div className="flex items-center justify-center gap-2 flex-1 min-w-0">
+                  <button
+                    type="button"
+                    onClick={handlePrint}
+                    disabled={isPrinting}
+                    className="min-h-[44px] px-3.5 rounded-xl bg-[#F6F5F1] dark:bg-[#222520] hover:bg-[#EFECE5] dark:hover:bg-[#2B2E28] border border-[#E2DFD7] dark:border-[#2D302A] text-[#1C1D1A] dark:text-[#ECEBE6] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {isPrinting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Printer className="w-4 h-4" />}
+                    <span>Print</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleSaveImage}
+                    disabled={isSavingImage}
+                    className="min-h-[44px] px-3.5 rounded-xl bg-[#F6F5F1] dark:bg-[#222520] hover:bg-[#EFECE5] dark:hover:bg-[#2B2E28] border border-[#E2DFD7] dark:border-[#2D302A] text-[#1C1D1A] dark:text-[#ECEBE6] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {isSavingImage ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImageIcon className="w-4 h-4" />}
+                    <span>PNG</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleShare}
+                    disabled={isSharing}
+                    className="min-h-[44px] px-4 rounded-xl bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] dark:hover:bg-[#5CA880] text-white dark:text-[#0B1610] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {isSharing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Share2 className="w-4 h-4" />}
+                    <span>Share</span>
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => nextItem && setPopupItem(nextItem)}
                   disabled={!nextItem}
-                  className="p-2 rounded-xl text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 disabled:opacity-30 disabled:pointer-events-none transition cursor-pointer"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-[#5C5B55] dark:text-[#A6A59D] hover:bg-[#EFECE5] dark:hover:bg-[#222520] border border-[#E2DFD7] dark:border-[#2D302A] disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
                   title="Next (Right Arrow)"
                   aria-label="Next item"
                 >
                   <ChevronRight className="w-5 h-5" />
                 </button>
               </div>
-
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Toast Notification */}
-      {toast && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-60 px-4 py-2 bg-stone-900 text-white text-xs font-semibold rounded-full shadow-lg border border-stone-700 animate-in fade-in slide-in-from-bottom-2 duration-150">
-          {toast}
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

@@ -1,8 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useTimetable } from '../context/TimetableContext';
-import { createTimetableCanvas, shareOrDownloadCanvas } from '../utils/canvasExport';
+import { useShare } from '../context/ShareContext';
+import { useToast } from '../context/ToastContext';
+import { createTimetableCanvas } from '../utils/canvasExport';
 import { triggerPrint } from '../utils/printUtils';
-import { Users, Printer, Download, Share2 } from 'lucide-react';
+import { Printer, Download, Share2 } from 'lucide-react';
 import { formatPeriodsDW, periodsHeading } from '../utils/periodsDW';
 import { buildRosterDoc } from '../utils/printDocs';
 
@@ -13,105 +15,130 @@ export const TeachersRosterView: React.FC = () => {
     teacherPeriodSummary,
     getLeavesForDate
   } = useTimetable();
+  const { saveCanvasPng, shareCanvasPng } = useShare();
+  const toast = useToast();
+  const [isExporting, setIsExporting] = useState(false);
+
+  const stamp = new Date().toISOString().slice(0, 10);
 
   const handlePrint = () => {
     const content = buildRosterDoc(data, getTeacherTotalPeriods, 'print');
-    triggerPrint(content, { orientation: 'portrait', printSize: 'm', title: `Teachers Roster - ${new Date().toISOString().slice(0, 10)}` });
+    triggerPrint(content, {
+      orientation: 'portrait',
+      printSize: 'm',
+      title: `Teachers Roster - ${stamp}`
+    });
   };
 
-  const handleExportImage = async (_share = false) => {
-    const canvas = await createTimetableCanvas('roster', data, {
-      teacherPeriodSummary,
-      teacherTotalPeriods: getTeacherTotalPeriods,
-      getLeavesForDate,
-      docHtml: buildRosterDoc(data, getTeacherTotalPeriods, 'png')
+  const buildPlainText = () => {
+    const lines = [`${data.schoolName || 'School'} — Teachers Roster (${data.teachers.length})`];
+    data.teachers.forEach((t, i) => {
+      const info = data.teacherInfo[t] || { qual: '', rank: '', desig: '' };
+      const meta = [info.rank, info.qual, info.desig].filter(Boolean).join(' · ');
+      const load = formatPeriodsDW(getTeacherTotalPeriods(t), data.daysPerWeek, data.periodsDisplay);
+      lines.push(`${i + 1}. ${t}${meta ? ` (${meta})` : ''} — ${load}`);
     });
-    const stamp = new Date().toISOString().slice(0, 10);
-    const fileName = `TimetableGrid-Roster-${stamp}.png`;
-    await shareOrDownloadCanvas(canvas, fileName, "Teachers Roster");
+    return lines.join('\n');
+  };
+
+  const handleExportImage = async (share: boolean) => {
+    setIsExporting(true);
+    try {
+      const canvas = await createTimetableCanvas('roster', data, {
+        teacherPeriodSummary,
+        teacherTotalPeriods: getTeacherTotalPeriods,
+        getLeavesForDate,
+        docHtml: buildRosterDoc(data, getTeacherTotalPeriods, 'png')
+      });
+      const fileName = `TimetableGrid-Roster-${stamp}.png`;
+      if (share) {
+        await shareCanvasPng({
+          canvas,
+          fileName,
+          title: 'Teachers Roster',
+          fallbackText: buildPlainText()
+        });
+      } else {
+        await saveCanvasPng(canvas, fileName);
+      }
+    } catch (err) {
+      console.error('Roster image export failed:', err);
+      toast.error('Could not export Teachers Roster image.');
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   return (
     <div className="space-y-4">
-      <div className="bg-white dark:bg-stone-900 rounded-3xl p-5 border border-stone-200 dark:border-stone-800 shadow-xs">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-stone-200 dark:border-stone-800">
+      <div className="bg-white dark:bg-[#1A1C19] rounded-2xl p-4 sm:p-5 border border-[#E2DFD7] dark:border-[#2D302A]">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2 text-xs font-bold text-emerald-800 dark:text-emerald-400 uppercase tracking-wider mb-0.5">
-              <Users className="w-3.5 h-3.5" /> Staff Directory
-            </div>
-            <h2 className="text-lg font-black text-stone-900 dark:text-stone-100 tracking-tight">
+            <h2 className="text-base sm:text-lg font-bold text-[#1C1D1A] dark:text-[#ECEBE6] tracking-tight">
               Teachers Roster
             </h2>
-            <p className="text-xs text-stone-500 font-medium">
-              Complete faculty list with groups, grades, class incharge roles, and weekly workloads
+            <p className="text-xs text-[#5C5B55] dark:text-[#A6A59D] mt-0.5 tabular-nums">
+              {data.teachers.length} staff members · groups, grades, incharge roles &amp; workload
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
               onClick={handlePrint}
-              className="px-3.5 py-2 bg-emerald-800 hover:bg-emerald-900 text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center gap-1.5"
+              className="min-h-[44px] px-4 bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] dark:hover:bg-[#5CA880] text-white dark:text-[#0B1610] rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5"
             >
-              <Printer className="w-3.5 h-3.5" />
+              <Printer className="w-4 h-4" />
               <span>Print Roster</span>
             </button>
             <button
               type="button"
+              disabled={isExporting}
               onClick={() => handleExportImage(false)}
-              className="px-3.5 py-2 bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5"
+              className="min-h-[44px] px-3.5 bg-[#F6F5F1] hover:bg-[#EFECE5] dark:bg-[#222520] dark:hover:bg-[#2C3029] border border-[#E2DFD7] dark:border-[#2D302A] text-[#1C1D1A] dark:text-[#ECEBE6] rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5 disabled:opacity-50"
             >
-              <Download className="w-3.5 h-3.5" />
+              <Download className="w-4 h-4" />
               <span>PNG</span>
             </button>
             <button
               type="button"
+              disabled={isExporting}
               onClick={() => handleExportImage(true)}
-              className="p-2 bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 text-stone-800 dark:text-stone-200 rounded-xl transition"
+              aria-label="Share roster"
+              className="min-h-[44px] min-w-[44px] px-3 bg-[#F6F5F1] hover:bg-[#EFECE5] dark:bg-[#222520] dark:hover:bg-[#2C3029] border border-[#E2DFD7] dark:border-[#2D302A] text-[#1C1D1A] dark:text-[#ECEBE6] rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50"
             >
               <Share2 className="w-4 h-4" />
+              <span className="hidden sm:inline">Share</span>
             </button>
           </div>
         </div>
       </div>
 
-      {/* Roster Cards (phones) */}
-      <div className="sm:hidden space-y-2.5">
+      {/* Mobile Compact Rows (unboxed metadata, no pill badges) */}
+      <div className="sm:hidden bg-white dark:bg-[#1A1C19] rounded-2xl border border-[#E2DFD7] dark:border-[#2D302A] divide-y divide-[#EFECE5] dark:divide-[#242722]">
         {data.teachers.map(t => {
-          const info = data.teacherInfo[t] || { qual: "", rank: "", desig: "" };
-          const incharge = data.classes.filter(c => c[1] === t).map(c => c[0]).join(", ");
+          const info = data.teacherInfo[t] || { qual: '', rank: '', desig: '' };
+          const incharge = data.classes.filter(c => c[1] === t).map(c => c[0]).join(', ');
           const total = getTeacherTotalPeriods(t);
-          const tags = [info.qual, info.rank, info.desig].filter(Boolean);
+          const meta = [info.qual, info.rank, info.desig].filter(Boolean).join(' · ');
           return (
-            <div
-              key={t}
-              className="bg-white dark:bg-stone-900 rounded-2xl border border-stone-200 dark:border-stone-800 shadow-xs px-4 py-3 flex items-start justify-between gap-3"
-            >
+            <div key={t} className="px-4 py-3 flex items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-bold text-stone-900 dark:text-stone-100 leading-snug">{t}</div>
-                {tags.length > 0 && (
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {tags.map((tag, i) => (
-                      <span
-                        key={i}
-                        className="px-2 py-0.5 rounded-full bg-stone-100 dark:bg-stone-800 text-[11px] font-semibold text-stone-600 dark:text-stone-300"
-                      >
-                        {tag}
-                      </span>
-                    ))}
-                  </div>
+                <div className="text-sm font-semibold text-[#1C1D1A] dark:text-[#ECEBE6] truncate">{t}</div>
+                {meta && (
+                  <div className="text-xs text-[#5C5B55] dark:text-[#A6A59D] mt-0.5 truncate">{meta}</div>
                 )}
                 {incharge && (
-                  <div className="mt-1.5 text-[11px] font-semibold text-emerald-800 dark:text-emerald-400">
+                  <div className="text-xs text-[#1B4D3E] dark:text-[#6BB68E] font-medium mt-0.5">
                     Incharge: {incharge}
                   </div>
                 )}
               </div>
-              <div className="shrink-0 text-center bg-emerald-50 dark:bg-emerald-950/40 rounded-xl px-2.5 py-1.5">
-                <div className="font-mono font-bold text-sm text-emerald-800 dark:text-emerald-400 tabular-nums">
+              <div className="shrink-0 text-right">
+                <div className="font-mono font-bold text-sm text-[#1B4D3E] dark:text-[#6BB68E] tabular-nums">
                   {formatPeriodsDW(total, data.daysPerWeek, data.periodsDisplay)}
                 </div>
-                <div className="text-[9px] font-bold uppercase tracking-wide text-emerald-700/70 dark:text-emerald-400/70">
+                <div className="text-[10px] text-[#7C7A72] dark:text-[#82817A] uppercase tracking-wider">
                   {periodsHeading(data.periodsDisplay).replace('Periods', '').replace(/^[ /]/, '')}
                 </div>
               </div>
@@ -120,34 +147,36 @@ export const TeachersRosterView: React.FC = () => {
         })}
       </div>
 
-      {/* Roster Table (tablet / desktop) */}
-      <div className="hidden sm:block bg-white dark:bg-stone-900 rounded-3xl border border-stone-200 dark:border-stone-800 overflow-hidden shadow-xs">
+      {/* Tablet / Desktop Table */}
+      <div className="hidden sm:block bg-white dark:bg-[#1A1C19] rounded-2xl border border-[#E2DFD7] dark:border-[#2D302A] overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs border-collapse [&_th]:whitespace-nowrap [&_th]:px-3 [&_td]:px-3">
-            <thead className="bg-stone-100 dark:bg-stone-800 border-b border-stone-200 dark:border-stone-800">
+          <table className="w-full text-left text-xs border-collapse [&_th]:whitespace-nowrap">
+            <thead className="bg-[#EFECE5] dark:bg-[#222520] border-b border-[#E2DFD7] dark:border-[#2D302A]">
               <tr>
-                <th className="py-3 px-4 font-bold text-stone-700 dark:text-stone-300">Teacher</th>
-                <th className="py-3 px-4 font-bold text-stone-700 dark:text-stone-300">Group</th>
-                <th className="py-3 px-4 font-bold text-stone-700 dark:text-stone-300">Grade</th>
-                <th className="py-3 px-4 font-bold text-stone-700 dark:text-stone-300">Designation</th>
-                <th className="py-3 px-4 font-bold text-stone-700 dark:text-stone-300">Incharge Of</th>
-                <th className="py-3 px-4 font-bold text-stone-700 dark:text-stone-300 text-right">{periodsHeading(data.periodsDisplay)}</th>
+                <th className="py-3 px-4 font-bold text-[#5C5B55] dark:text-[#A6A59D]">Teacher</th>
+                <th className="py-3 px-4 font-bold text-[#5C5B55] dark:text-[#A6A59D]">Group</th>
+                <th className="py-3 px-4 font-bold text-[#5C5B55] dark:text-[#A6A59D]">Grade</th>
+                <th className="py-3 px-4 font-bold text-[#5C5B55] dark:text-[#A6A59D]">Designation</th>
+                <th className="py-3 px-4 font-bold text-[#5C5B55] dark:text-[#A6A59D]">Incharge Of</th>
+                <th className="py-3 px-4 font-bold text-[#5C5B55] dark:text-[#A6A59D] text-right">
+                  {periodsHeading(data.periodsDisplay)}
+                </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-stone-100 dark:divide-stone-800/60">
+            <tbody className="divide-y divide-[#EFECE5] dark:divide-[#242722]">
               {data.teachers.map(t => {
-                const info = data.teacherInfo[t] || { qual: "", rank: "", desig: "" };
-                const incharge = data.classes.filter(c => c[1] === t).map(c => c[0]).join(", ");
+                const info = data.teacherInfo[t] || { qual: '', rank: '', desig: '' };
+                const incharge = data.classes.filter(c => c[1] === t).map(c => c[0]).join(', ');
                 const total = getTeacherTotalPeriods(t);
 
                 return (
-                  <tr key={t} className="hover:bg-stone-50/50 dark:hover:bg-stone-800/30">
-                    <td className="py-3 px-4 font-bold text-stone-900 dark:text-stone-100">{t}</td>
-                    <td className="py-3 px-4 text-stone-600 dark:text-stone-400">{info.qual || "—"}</td>
-                    <td className="py-3 px-4 text-stone-600 dark:text-stone-400">{info.rank || "—"}</td>
-                    <td className="py-3 px-4 text-stone-600 dark:text-stone-400">{info.desig || "—"}</td>
-                    <td className="py-3 px-4 font-medium text-stone-700 dark:text-stone-300">{incharge || "—"}</td>
-                    <td className="py-3 px-4 text-right font-mono font-bold text-emerald-800 dark:text-emerald-400 tabular-nums">
+                  <tr key={t} className="hover:bg-[#F6F5F1]/60 dark:hover:bg-[#222520]/40">
+                    <td className="py-3 px-4 font-semibold text-[#1C1D1A] dark:text-[#ECEBE6] text-sm">{t}</td>
+                    <td className="py-3 px-4 text-[#5C5B55] dark:text-[#A6A59D]">{info.qual || '—'}</td>
+                    <td className="py-3 px-4 text-[#5C5B55] dark:text-[#A6A59D]">{info.rank || '—'}</td>
+                    <td className="py-3 px-4 text-[#5C5B55] dark:text-[#A6A59D]">{info.desig || '—'}</td>
+                    <td className="py-3 px-4 font-medium text-[#1C1D1A] dark:text-[#ECEBE6]">{incharge || '—'}</td>
+                    <td className="py-3 px-4 text-right font-mono font-bold text-[#1B4D3E] dark:text-[#6BB68E] tabular-nums">
                       {formatPeriodsDW(total, data.daysPerWeek, data.periodsDisplay)}
                     </td>
                   </tr>

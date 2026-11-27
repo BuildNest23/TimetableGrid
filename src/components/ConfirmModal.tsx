@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, HelpCircle, CheckCircle, Info } from 'lucide-react';
 import { useBackClose } from '../hooks/useBackClose';
 
@@ -26,62 +27,66 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   onConfirm,
   onCancel
 }) => {
-  const [inputValue, setInputValue] = useState(options.defaultValue || "");
+  const [inputValue, setInputValue] = useState(options.defaultValue || '');
   const inputRef = useRef<HTMLInputElement>(null);
   useBackClose(isOpen, onCancel);
 
   useEffect(() => {
     if (isOpen) {
-      setInputValue(options.defaultValue || "");
+      setInputValue(options.defaultValue || '');
       if (options.type === 'prompt') {
-        setTimeout(() => inputRef.current?.focus(), 150);
+        window.setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 120);
       }
     }
   }, [isOpen, options.defaultValue, options.type]);
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
   const renderIcon = () => {
     if (options.danger || options.icon === 'warning') {
-      return <AlertTriangle className="w-8 h-8 text-rose-600" />;
+      return <AlertTriangle className="w-6 h-6 text-[#991B1B] dark:text-[#F87171]" />;
     }
     if (options.icon === 'success') {
-      return <CheckCircle className="w-8 h-8 text-emerald-600" />;
+      return <CheckCircle className="w-6 h-6 text-[#1B4D3E] dark:text-[#6BB68E]" />;
     }
     if (options.icon === 'question') {
-      return <HelpCircle className="w-8 h-8 text-amber-600" />;
+      return <HelpCircle className="w-6 h-6 text-[#92400E] dark:text-[#FBBF24]" />;
     }
-    return <Info className="w-8 h-8 text-sky-600" />;
+    return <Info className="w-6 h-6 text-[#1B4D3E] dark:text-[#6BB68E]" />;
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150">
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[110] flex items-end sm:items-center justify-center sm:p-4 bg-black/50 backdrop-blur-[2px]"
+      onClick={onCancel}
+    >
       <div
-        className="w-full max-w-sm bg-white dark:bg-stone-900 rounded-3xl p-6 shadow-2xl border border-stone-200 dark:border-stone-800 animate-in zoom-in-95 duration-150"
+        role="dialog"
+        aria-modal="true"
+        aria-label={options.title || 'Confirm Action'}
+        className="w-full sm:max-w-sm bg-white dark:bg-[#1A1C19] rounded-t-2xl sm:rounded-2xl p-6 pb-safe shadow-2xl border-t sm:border border-[#E2DFD7] dark:border-[#2D302A]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex justify-center mb-3">
-          <div className="p-3 bg-stone-100 dark:bg-stone-800 rounded-2xl">
-            {renderIcon()}
+        <div className="flex items-start gap-3 mb-3">
+          <div className="shrink-0 mt-0.5">{renderIcon()}</div>
+          <div className="min-w-0">
+            <h3 className="text-base font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">
+              {options.title || 'Confirm Action'}
+            </h3>
+            <p className="text-sm text-[#5C5B55] dark:text-[#A6A59D] leading-relaxed mt-1 whitespace-pre-line">
+              {options.message}
+            </p>
           </div>
         </div>
 
-        <h3 className="text-lg font-bold text-center text-stone-900 dark:text-stone-100 mb-2">
-          {options.title || "Confirm Action"}
-        </h3>
-
-        <p className="text-sm text-stone-600 dark:text-stone-400 text-center leading-relaxed mb-4 whitespace-pre-line">
-          {options.message}
-        </p>
-
         {options.type === 'prompt' && (
-          <div className="mb-5">
+          <div className="mt-4 mb-5">
             <input
               ref={inputRef}
               type="text"
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
-              className="w-full px-3.5 py-2.5 bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl text-sm text-stone-900 dark:text-stone-100 focus:outline-hidden focus:ring-2 focus:ring-emerald-600"
+              className="w-full min-h-[44px] px-3.5 py-2.5 bg-[#F6F5F1] dark:bg-[#111210] border border-[#E2DFD7] dark:border-[#2D302A] rounded-xl text-sm text-[#1C1D1A] dark:text-[#ECEBE6] focus:outline-hidden focus:ring-2 focus:ring-[#1B4D3E] dark:focus:ring-[#4E9670]"
               placeholder="Enter value..."
               onKeyDown={(e) => {
                 if (e.key === 'Enter') onConfirm(inputValue);
@@ -91,27 +96,28 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           </div>
         )}
 
-        <div className="flex gap-2.5">
+        <div className="flex gap-2.5 mt-5">
           <button
             type="button"
             onClick={onCancel}
-            className="flex-1 min-h-[44px] py-2.5 px-4 bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 font-bold text-sm rounded-xl transition"
+            className="flex-1 min-h-[44px] px-4 bg-[#F6F5F1] hover:bg-[#EFECE5] dark:bg-[#222520] dark:hover:bg-[#2C3029] border border-[#E2DFD7] dark:border-[#2D302A] text-[#1C1D1A] dark:text-[#ECEBE6] font-semibold text-sm rounded-xl transition-colors"
           >
-            {options.cancelText || "Cancel"}
+            {options.cancelText || 'Cancel'}
           </button>
           <button
             type="button"
             onClick={() => onConfirm(options.type === 'prompt' ? inputValue : undefined)}
-            className={`flex-1 min-h-[44px] py-2.5 px-4 font-bold text-sm text-white rounded-xl shadow-sm transition ${
+            className={`flex-1 min-h-[44px] px-4 font-semibold text-sm rounded-xl transition-colors ${
               options.danger
-                ? 'bg-rose-700 hover:bg-rose-800'
-                : 'bg-emerald-700 hover:bg-emerald-800'
+                ? 'bg-[#991B1B] hover:bg-[#7F1D1D] text-white'
+                : 'bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] dark:hover:bg-[#5CA880] text-white dark:text-[#0B1610]'
             }`}
           >
-            {options.confirmText || "Confirm"}
+            {options.confirmText || 'Confirm'}
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

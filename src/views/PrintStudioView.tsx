@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useTimetable } from '../context/TimetableContext';
+import { useToast } from '../context/ToastContext';
 import {
   computePrintStudioPages,
   findBestFitFontSize,
@@ -35,6 +36,7 @@ export const PrintStudioView: React.FC = () => {
     getTeacherTotalPeriods,
     getLeavesForDate
   } = useTimetable();
+  const toast = useToast();
 
   // Settings state (with persistence into TimetableData)
   const [type, setType] = useState<PrintStudioDocType>('whole');
@@ -49,12 +51,24 @@ export const PrintStudioView: React.FC = () => {
   const [showBreakCol, setShowBreakCol] = useState<boolean>(() => data.printBreakCol ?? true);
   const [oneSectionPerPage, setOneSectionPerPage] = useState<boolean>(false);
 
-  // Class Wise / All Classes layout: 'grid' (Day × Period table) or 'card' (Period | Time | Assignment, as in View tab)
+  // Keep selected class/teacher valid if data changes (e.g. backup import or rename)
+  useEffect(() => {
+    if (data.classes.length > 0 && !data.classes.some(c => c[0] === selectedClass)) {
+      setSelectedClass(data.classes[0][0]);
+    }
+  }, [data.classes, selectedClass]);
+
+  useEffect(() => {
+    if (data.teachers.length > 0 && !data.teachers.includes(selectedTeacher)) {
+      setSelectedTeacher(data.teachers[0]);
+    }
+  }, [data.teachers, selectedTeacher]);
+
+  // Class Wise / All Classes layout: 'grid' (Day × Period table) or 'card' (Period | Time | Assignment)
   const CLASS_LAYOUT_KEY = 'printStudioClassLayout';
   const [classLayout, setClassLayout] = useState<'grid' | 'card'>(() => {
     try { return localStorage.getItem(CLASS_LAYOUT_KEY) === 'card' ? 'card' : 'grid'; } catch { return 'grid'; }
   });
-  // The card has its own Time-column toggle (on by default, like the View tab); the grid keeps "period times in header".
   const [cardShowTimes, setCardShowTimes] = useState<boolean>(true);
   const isCardLayout = (type === 'class' || type === 'allclasses') && classLayout === 'card';
   const [cardShowBreak, setCardShowBreak] = useState<boolean>(true);
@@ -93,7 +107,6 @@ export const PrintStudioView: React.FC = () => {
   const previewContainerRef = useRef<HTMLDivElement>(null);
   const [previewScale, setPreviewScale] = useState<number>(0.85);
 
-  // Re-measure when custom fonts or logo image load (Requirement 7)
   useEffect(() => {
     if (typeof document !== 'undefined' && document.fonts && document.fonts.ready) {
       document.fonts.ready.then(() => {
@@ -111,7 +124,6 @@ export const PrintStudioView: React.FC = () => {
     }
   }, [data.schoolLogo]);
 
-  // Sync settings into global TimetableData for persistence
   const persistChanges = (partial: {
     printFontPt?: number;
     printOrientation?: 'landscape' | 'portrait';
@@ -145,7 +157,6 @@ export const PrintStudioView: React.FC = () => {
   const handleTypeChange = (t: PrintStudioDocType) => {
     resetSafetyState();
     setType(t);
-    // Portrait by default for Teacher Wise & School Timings
     if (t === 'teacher' || t === 'schooltimings') {
       setOrientation('portrait');
       persistChanges({ printOrientation: 'portrait' });
@@ -176,7 +187,6 @@ export const PrintStudioView: React.FC = () => {
     resetSafetyState();
     setClassLayout(l);
     try { localStorage.setItem(CLASS_LAYOUT_KEY, l); } catch { /* ignore */ }
-    // Card is a portrait page; grid is wide. Switch the orientation to match (still adjustable afterwards).
     const o = l === 'card' ? 'portrait' : 'landscape';
     setOrientation(o);
     persistChanges({ printOrientation: o });
@@ -220,9 +230,10 @@ export const PrintStudioView: React.FC = () => {
         absentTeacher,
         getLeavesForDate
       );
+      toast.success('Excel workbook downloaded');
     } catch (err) {
       console.error('Excel export error:', err);
-      alert('Failed to generate Excel workbook.');
+      toast.error('Failed to generate Excel workbook.');
     } finally {
       setIsExportingExcel(false);
     }
@@ -263,7 +274,6 @@ export const PrintStudioView: React.FC = () => {
     return computePrintStudioPages(data, layoutOpts);
   }, [data, layoutOpts, measureKey]);
 
-  // Apply the custom second header (line below the school name) if the user typed one
   const layoutResult = useMemo(() => {
     const custom = customSubtitle.trim();
     if (!custom) return rawLayoutResult;
@@ -281,7 +291,6 @@ export const PrintStudioView: React.FC = () => {
     };
   }, [rawLayoutResult, customSubtitle]);
 
-  // Fit to 1 page or Fit to 2 pages handlers
   const handleAutoFit = (targetPages: number) => {
     resetSafetyState();
     const bestPt = findBestFitFontSize(data, {
@@ -300,22 +309,28 @@ export const PrintStudioView: React.FC = () => {
     handleFontChange(bestPt);
   };
 
-  // Adjust preview scaling to fit the right pane / screen width
+  // Adjust preview scaling via ResizeObserver + window resize
   useEffect(() => {
+    const container = previewContainerRef.current;
+    if (!container) return;
+
     const updateScale = () => {
-      if (!previewContainerRef.current) return;
-      const containerWidth = previewContainerRef.current.clientWidth - 32; // padding
+      const containerWidth = Math.max(240, container.clientWidth - 24);
       const targetWidth = orientation === 'landscape' ? A4_LANDSCAPE.width : A4_PORTRAIT.width;
       const calculated = Math.min(1.0, Math.max(0.28, containerWidth / targetWidth));
       setPreviewScale(calculated);
     };
 
     updateScale();
+    const ro = new ResizeObserver(updateScale);
+    ro.observe(container);
     window.addEventListener('resize', updateScale);
-    return () => window.removeEventListener('resize', updateScale);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', updateScale);
+    };
   }, [orientation]);
 
-  // File name used when saving as PDF: describes what is being printed
   const printFileTitle = useMemo(() => {
     const school = (data.schoolName || '').trim();
     let what: string;
@@ -331,36 +346,34 @@ export const PrintStudioView: React.FC = () => {
     return `${what.replace(/\s+/g, ' ').trim()}${school ? ' - ' + school : ''}`;
   }, [type, selectedClass, selectedTeacher, data.schoolName, data.classes]);
 
-  // Print mechanism using shared triggerPrint
   const handlePrint = () => {
     const printableHtml = buildPrintableHtml(data, layoutResult, layoutOpts);
     triggerPrint(printableHtml, { orientation, margin: '8mm', title: printFileTitle });
   };
 
-  // Status readability badge color and text
   const readabilityStatus = useMemo(() => {
     if (fontPt >= 7.0) {
       return {
-        label: 'Legible & Crisp',
-        color: 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800'
+        label: 'Crisp',
+        textClass: 'text-[#1B4D3E] dark:text-[#6BB68E]'
       };
     }
     if (fontPt >= 5.5) {
       return {
-        label: 'Small font (compact)',
-        color: 'text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800'
+        label: 'Compact',
+        textClass: 'text-[#92400E] dark:text-[#FBBF24]'
       };
     }
     return {
-      label: 'Too small to read',
-      color: 'text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800'
+      label: 'Too small',
+      textClass: 'text-[#991B1B] dark:text-[#FCA5A5]'
     };
   }, [fontPt]);
 
   const pageWidthPx = orientation === 'landscape' ? A4_LANDSCAPE.width : A4_PORTRAIT.width;
   const pageHeightPx = orientation === 'landscape' ? A4_LANDSCAPE.height : A4_PORTRAIT.height;
 
-  // Post-render safety check: compare real scrollHeight with usable page height (Requirement 4)
+  // Post-render safety check: compare real scrollHeight with usable page height
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
@@ -400,131 +413,118 @@ export const PrintStudioView: React.FC = () => {
       return;
     }
 
-    // All rows fit cleanly with no overflow
     setLayoutError(null);
   }, [layoutResult, pageHeightPx]);
 
+  const segActive = 'bg-white dark:bg-[#1A1C19] text-[#1B4D3E] dark:text-[#6BB68E] shadow-2xs border border-[#E2DFD7] dark:border-[#2D302A]';
+  const segIdle = 'text-[#5C5B55] dark:text-[#A6A59D] hover:text-[#1C1D1A] dark:hover:text-[#ECEBE6] border border-transparent';
+
   return (
-    <div className="flex flex-col lg:flex-row gap-6 items-start">
+    <div className="flex flex-col lg:flex-row gap-5 items-start">
       {/* ---------------- LEFT PANE: CONTROLS ---------------- */}
-      <div className="w-full lg:w-80 shrink-0 space-y-4">
-        {/* Main Card */}
-        <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-3xl p-5 shadow-xs space-y-5">
-          <div className="flex items-center justify-between pb-3 border-b border-stone-100 dark:border-stone-800">
+      <div className="w-full lg:w-80 xl:w-[340px] shrink-0 space-y-4">
+        <div className="bg-white dark:bg-[#1A1C19] border border-[#E2DFD7] dark:border-[#2D302A] rounded-2xl p-4 sm:p-5 space-y-5">
+          <div className="pb-3 border-b border-[#E2DFD7] dark:border-[#2D302A]">
             <div className="flex items-center gap-2">
-              <div className="p-2 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 rounded-xl">
-                <Printer className="w-5 h-5" />
-              </div>
-              <div>
-                <h2 className="text-sm font-bold text-stone-900 dark:text-stone-100">Print Studio</h2>
-                <p className="text-[11px] text-stone-500">Live Paper &amp; Ruled Layout</p>
-              </div>
+              <Printer className="w-4 h-4 text-[#1B4D3E] dark:text-[#6BB68E]" />
+              <h2 className="text-base font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">Print Studio</h2>
             </div>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-400 font-bold">
-              A4 Only
-            </span>
+            <p className="text-xs text-[#5C5B55] dark:text-[#A6A59D] mt-0.5">
+              A4 paper · Live ruled preview
+            </p>
           </div>
 
           {/* Timetable Type */}
-          <div>
-            <label className="block text-[11px] font-bold text-stone-500 uppercase tracking-wider mb-2">
-              Timetable Type
+          <div className="space-y-3">
+            <label className="block text-[11px] font-bold text-[#7C7A72] dark:text-[#82817A] uppercase tracking-wider">
+              Document Type
             </label>
-            <div className="space-y-3">
-              {/* Group 1: Timetables */}
-              <div>
-                <div className="text-[10px] font-bold text-stone-400 dark:text-stone-500 uppercase tracking-wider mb-1 px-1">
-                  Timetables
-                </div>
-                <div className="grid grid-cols-2 gap-1.5 p-1 bg-stone-100 dark:bg-stone-800 rounded-xl">
-                  {[
-                    { id: 'whole' as const, label: 'Whole School' },
-                    { id: 'allteachers' as const, label: 'All Teachers' },
-                    { id: 'class' as const, label: 'Class Wise' },
-                    { id: 'teacher' as const, label: 'Teacher Wise' },
-                  ].map(opt => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => handleTypeChange(opt.id)}
-                      className={`py-2 px-2 rounded-lg text-xs font-bold transition text-center ${
-                        type === opt.id
-                          ? 'bg-white dark:bg-stone-900 text-emerald-800 dark:text-emerald-300 shadow-xs'
-                          : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+
+            {/* Group 1: Timetables */}
+            <div>
+              <div className="text-[11px] font-semibold text-[#7C7A72] dark:text-[#82817A] mb-1.5">
+                Timetables
+              </div>
+              <div className="grid grid-cols-2 gap-1 p-1 bg-[#EFECE5] dark:bg-[#222520] rounded-xl">
+                {[
+                  { id: 'whole' as const, label: 'Whole School' },
+                  { id: 'allteachers' as const, label: 'All Teachers' },
+                  { id: 'class' as const, label: 'Class Wise' },
+                  { id: 'teacher' as const, label: 'Teacher Wise' },
+                ].map(opt => (
                   <button
+                    key={opt.id}
                     type="button"
-                    onClick={() => handleTypeChange('allclasses')}
-                    className={`col-span-2 py-2 px-2.5 rounded-lg text-xs font-bold transition text-center ${
-                      type === 'allclasses'
-                        ? 'bg-white dark:bg-stone-900 text-emerald-800 dark:text-emerald-300 shadow-xs'
-                        : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
+                    onClick={() => handleTypeChange(opt.id)}
+                    className={`min-h-[40px] px-2 rounded-lg text-xs font-semibold transition-colors text-center cursor-pointer ${
+                      type === opt.id ? segActive : segIdle
                     }`}
                   >
-                    All Classes (one page each)
+                    {opt.label}
                   </button>
-                </div>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => handleTypeChange('allclasses')}
+                  className={`col-span-2 min-h-[40px] px-2.5 rounded-lg text-xs font-semibold transition-colors text-center cursor-pointer ${
+                    type === 'allclasses' ? segActive : segIdle
+                  }`}
+                >
+                  All Classes (one page each)
+                </button>
               </div>
+            </div>
 
-              {/* Group 2: Sheets */}
-              <div>
-                <div className="text-[10px] font-bold text-stone-400 dark:text-stone-500 uppercase tracking-wider mb-1 px-1">
-                  Sheets
-                </div>
-                <div className="grid grid-cols-2 gap-1.5 p-1 bg-stone-100 dark:bg-stone-800 rounded-xl">
-                  {[
-                    { id: 'schooltimings' as const, label: 'School Timings' },
-                    { id: 'roster' as const, label: 'Teachers Roster' },
-                  ].map(opt => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => handleTypeChange(opt.id)}
-                      className={`py-2 px-2 rounded-lg text-xs font-bold transition text-center ${
-                        type === opt.id
-                          ? 'bg-white dark:bg-stone-900 text-emerald-800 dark:text-emerald-300 shadow-xs'
-                          : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
+            {/* Group 2: Sheets */}
+            <div>
+              <div className="text-[11px] font-semibold text-[#7C7A72] dark:text-[#82817A] mb-1.5">
+                Reference Sheets
               </div>
-
-              {/* Group 3: Cut-out */}
-              <div>
-                <div className="text-[10px] font-bold text-stone-400 dark:text-stone-500 uppercase tracking-wider mb-1 px-1">
-                  Cut-out
-                </div>
-                <div className="grid grid-cols-1 p-1 bg-stone-100 dark:bg-stone-800 rounded-xl">
+              <div className="grid grid-cols-2 gap-1 p-1 bg-[#EFECE5] dark:bg-[#222520] rounded-xl">
+                {[
+                  { id: 'schooltimings' as const, label: 'School Timings' },
+                  { id: 'roster' as const, label: 'Teachers Roster' },
+                ].map(opt => (
                   <button
+                    key={opt.id}
                     type="button"
-                    onClick={() => handleTypeChange('teacherstrips')}
-                    className={`py-2 px-2.5 rounded-lg text-xs font-bold transition text-center flex items-center justify-center gap-2 ${
-                      type === 'teacherstrips'
-                        ? 'bg-white dark:bg-stone-900 text-emerald-800 dark:text-emerald-300 shadow-xs'
-                        : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
+                    onClick={() => handleTypeChange(opt.id)}
+                    className={`min-h-[40px] px-2 rounded-lg text-xs font-semibold transition-colors text-center cursor-pointer ${
+                      type === opt.id ? segActive : segIdle
                     }`}
                   >
-                    <Scissors className="w-3.5 h-3.5" />
-                    <span>Teacher Strips</span>
+                    {opt.label}
                   </button>
-                </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Group 3: Cut-out */}
+            <div>
+              <div className="text-[11px] font-semibold text-[#7C7A72] dark:text-[#82817A] mb-1.5">
+                Cut-out Strips
+              </div>
+              <div className="p-1 bg-[#EFECE5] dark:bg-[#222520] rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => handleTypeChange('teacherstrips')}
+                  className={`w-full min-h-[40px] px-2.5 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer ${
+                    type === 'teacherstrips' ? segActive : segIdle
+                  }`}
+                >
+                  <Scissors className="w-3.5 h-3.5" />
+                  <span>Teacher Strips</span>
+                </button>
               </div>
             </div>
 
             {/* Layout choice for Class Wise / All Classes */}
             {(type === 'class' || type === 'allclasses') && (
-              <div className="mt-2.5">
-                <label className="block text-[10px] font-bold text-stone-400 uppercase tracking-wider mb-1">
+              <div className="pt-1">
+                <label className="block text-[11px] font-semibold text-[#7C7A72] dark:text-[#82817A] mb-1.5">
                   Class Layout
                 </label>
-                <div className="grid grid-cols-2 gap-1.5 p-1 bg-stone-100 dark:bg-stone-800 rounded-xl">
+                <div className="grid grid-cols-2 gap-1 p-1 bg-[#EFECE5] dark:bg-[#222520] rounded-xl">
                   {[
                     { id: 'grid' as const, label: 'Grid', hint: 'Days × Periods' },
                     { id: 'card' as const, label: 'Card', hint: 'Period list' },
@@ -533,73 +533,71 @@ export const PrintStudioView: React.FC = () => {
                       key={opt.id}
                       type="button"
                       onClick={() => handleClassLayoutChange(opt.id)}
-                      className={`py-1.5 px-2 rounded-lg text-xs font-bold transition text-center leading-tight ${
-                        classLayout === opt.id
-                          ? 'bg-white dark:bg-stone-900 text-emerald-800 dark:text-emerald-300 shadow-xs'
-                          : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200'
+                      className={`min-h-[44px] py-1.5 px-2 rounded-lg text-xs font-semibold transition-colors text-center leading-tight cursor-pointer ${
+                        classLayout === opt.id ? segActive : segIdle
                       }`}
                     >
                       <div>{opt.label}</div>
-                      <div className="text-[9px] font-medium opacity-70">{opt.hint}</div>
+                      <div className="text-[10px] font-normal opacity-75">{opt.hint}</div>
                     </button>
                   ))}
                 </div>
               </div>
             )}
 
-            {/* Target Selectors if class or teacher wise */}
+            {/* Target Selectors */}
             {type === 'class' && (
-              <div className="mt-2.5">
-                <label className="block text-[10px] font-bold text-stone-400 uppercase tracking-wider mb-1">
+              <div className="pt-1">
+                <label className="block text-[11px] font-semibold text-[#7C7A72] dark:text-[#82817A] mb-1.5">
                   Select Class
                 </label>
                 <div className="relative">
                   <select
                     value={selectedClass}
                     onChange={(e) => handleClassChange(e.target.value)}
-                    className="w-full px-3 py-2 bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl text-xs font-bold text-stone-900 dark:text-stone-100 appearance-none focus:outline-hidden focus:ring-2 focus:ring-emerald-600"
+                    className="w-full min-h-[44px] px-3 pr-9 bg-[#F6F5F1] dark:bg-[#222520] border border-[#E2DFD7] dark:border-[#2D302A] rounded-xl text-xs font-semibold text-[#1C1D1A] dark:text-[#ECEBE6] appearance-none focus:outline-none focus:border-[#1B4D3E] dark:focus:border-[#4E9670]"
                   >
                     {data.classes.map(c => (
-                      <option key={c[0]} value={c[0]}>{c[0]} {c[1] ? `(${c[1]})` : ''}</option>
+                      <option key={c[0]} value={c[0]}>{c[0]}{c[1] ? ` (${c[1]})` : ''}</option>
                     ))}
                   </select>
-                  <ChevronDown className="w-4 h-4 text-stone-400 absolute right-3 top-2.5 pointer-events-none" />
+                  <ChevronDown className="w-4 h-4 text-[#7C7A72] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 </div>
               </div>
             )}
 
             {type === 'teacher' && (
-              <div className="mt-2.5">
-                <label className="block text-[10px] font-bold text-stone-400 uppercase tracking-wider mb-1">
+              <div className="pt-1">
+                <label className="block text-[11px] font-semibold text-[#7C7A72] dark:text-[#82817A] mb-1.5">
                   Select Teacher
                 </label>
                 <div className="relative">
                   <select
                     value={selectedTeacher}
                     onChange={(e) => handleTeacherChange(e.target.value)}
-                    className="w-full px-3 py-2 bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl text-xs font-bold text-stone-900 dark:text-stone-100 appearance-none focus:outline-hidden focus:ring-2 focus:ring-emerald-600"
+                    className="w-full min-h-[44px] px-3 pr-9 bg-[#F6F5F1] dark:bg-[#222520] border border-[#E2DFD7] dark:border-[#2D302A] rounded-xl text-xs font-semibold text-[#1C1D1A] dark:text-[#ECEBE6] appearance-none focus:outline-none focus:border-[#1B4D3E] dark:focus:border-[#4E9670]"
                   >
                     {data.teachers.map(t => (
                       <option key={t} value={t}>{t}</option>
                     ))}
                   </select>
-                  <ChevronDown className="w-4 h-4 text-stone-400 absolute right-3 top-2.5 pointer-events-none" />
+                  <ChevronDown className="w-4 h-4 text-[#7C7A72] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 </div>
               </div>
             )}
           </div>
 
-          {/* Strips per page grid (only for Teacher Strips, above the size slider) */}
+          {/* Strips per page grid */}
           {type === 'teacherstrips' && (
-            <div>
-              <label className="block text-[11px] font-bold text-stone-500 uppercase tracking-wider mb-1.5">
-                Strips per page (grid)
+            <div className="pt-4 border-t border-[#E2DFD7] dark:border-[#2D302A]">
+              <label className="block text-[11px] font-bold text-[#7C7A72] dark:text-[#82817A] uppercase tracking-wider mb-1.5">
+                Strips per page
               </label>
               <div className="relative">
                 <select
                   value={stripsGrid}
                   onChange={(e) => handleStripsGridChange(e.target.value)}
-                  className="w-full px-3 py-2 bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl text-xs font-bold text-stone-900 dark:text-stone-100 appearance-none focus:outline-hidden focus:ring-2 focus:ring-emerald-600"
+                  className="w-full min-h-[44px] px-3 pr-9 bg-[#F6F5F1] dark:bg-[#222520] border border-[#E2DFD7] dark:border-[#2D302A] rounded-xl text-xs font-semibold text-[#1C1D1A] dark:text-[#ECEBE6] appearance-none focus:outline-none focus:border-[#1B4D3E] dark:focus:border-[#4E9670]"
                 >
                   {orientation === 'landscape' ? (
                     <>
@@ -620,18 +618,18 @@ export const PrintStudioView: React.FC = () => {
                     </>
                   )}
                 </select>
-                <ChevronDown className="w-4 h-4 text-stone-400 absolute right-3 top-2.5 pointer-events-none" />
+                <ChevronDown className="w-4 h-4 text-[#7C7A72] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
             </div>
           )}
 
           {/* Size Slider */}
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="text-[11px] font-bold text-stone-500 uppercase tracking-wider">
+          <div className="pt-4 border-t border-[#E2DFD7] dark:border-[#2D302A]">
+            <div className="flex items-center justify-between mb-2">
+              <label className="text-[11px] font-bold text-[#7C7A72] dark:text-[#82817A] uppercase tracking-wider">
                 Text &amp; Row Size
               </label>
-              <span className="text-xs font-mono font-bold text-emerald-800 dark:text-emerald-400">
+              <span className="text-xs font-mono font-bold tabular-nums text-[#1B4D3E] dark:text-[#6BB68E]">
                 {fontPt.toFixed(2)} pt
               </span>
             </div>
@@ -642,85 +640,84 @@ export const PrintStudioView: React.FC = () => {
               step={0.25}
               value={fontPt}
               onChange={(e) => handleFontChange(parseFloat(e.target.value))}
-              className="w-full accent-emerald-700 cursor-pointer h-2 bg-stone-200 dark:bg-stone-800 rounded-lg"
+              className="w-full accent-[#1B4D3E] dark:accent-[#4E9670] cursor-pointer h-2 bg-[#EFECE5] dark:bg-[#222520] rounded-lg"
             />
-            <div className="flex justify-between text-[10px] text-stone-400 mt-1 font-mono">
+            <div className="flex justify-between text-[10px] text-[#7C7A72] dark:text-[#82817A] mt-1 font-mono tabular-nums">
               <span>4 pt</span>
               <span>8 pt</span>
               <span>12 pt</span>
               <span>16 pt</span>
             </div>
 
-            {/* Auto-Fit Buttons (for standard row-packed timetables) */}
             {type !== 'teacherstrips' && !isCardLayout && (
               <div className="grid grid-cols-2 gap-2 mt-3">
                 <button
                   type="button"
                   onClick={() => handleAutoFit(1)}
-                  className="py-2 px-3 bg-stone-100 dark:bg-stone-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 hover:text-emerald-800 dark:hover:text-emerald-300 text-stone-700 dark:text-stone-300 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 active:scale-95 border border-stone-200 dark:border-stone-700"
+                  className="min-h-[44px] px-3 bg-[#F6F5F1] dark:bg-[#222520] hover:bg-[#E6F0EC] dark:hover:bg-[#192C23] hover:text-[#1B4D3E] dark:hover:text-[#6BB68E] text-[#1C1D1A] dark:text-[#ECEBE6] rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 border border-[#E2DFD7] dark:border-[#2D302A] cursor-pointer"
                   title="Find the largest text size that fits on 1 page"
                 >
-                  <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Fit to 1 page</span>
+                  <Sparkles className="w-3.5 h-3.5 text-[#1B4D3E] dark:text-[#6BB68E]" />
+                  <span>Fit 1 page</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => handleAutoFit(2)}
-                  className="py-2 px-3 bg-stone-100 dark:bg-stone-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 hover:text-emerald-800 dark:hover:text-emerald-300 text-stone-700 dark:text-stone-300 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 active:scale-95 border border-stone-200 dark:border-stone-700"
+                  className="min-h-[44px] px-3 bg-[#F6F5F1] dark:bg-[#222520] hover:bg-[#E6F0EC] dark:hover:bg-[#192C23] hover:text-[#1B4D3E] dark:hover:text-[#6BB68E] text-[#1C1D1A] dark:text-[#ECEBE6] rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 border border-[#E2DFD7] dark:border-[#2D302A] cursor-pointer"
                   title="Find the largest text size that fits within 2 pages"
                 >
-                  <Layers className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Fit to 2 pages</span>
+                  <Layers className="w-3.5 h-3.5 text-[#1B4D3E] dark:text-[#6BB68E]" />
+                  <span>Fit 2 pages</span>
                 </button>
               </div>
             )}
           </div>
 
           {/* Orientation Toggle */}
-          <div>
-            <label className="block text-[11px] font-bold text-stone-500 uppercase tracking-wider mb-2">
+          <div className="pt-4 border-t border-[#E2DFD7] dark:border-[#2D302A]">
+            <label className="block text-[11px] font-bold text-[#7C7A72] dark:text-[#82817A] uppercase tracking-wider mb-2">
               Orientation
             </label>
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => handleOrientationChange('landscape')}
-                className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 border ${
+                className={`min-h-[44px] px-3 rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-2 border cursor-pointer ${
                   orientation === 'landscape'
-                    ? 'bg-emerald-800 dark:bg-emerald-700 text-white border-emerald-800 shadow-xs'
-                    : 'bg-stone-50 dark:bg-stone-800 text-stone-700 dark:text-stone-300 border-stone-200 dark:border-stone-700'
+                    ? 'bg-[#1B4D3E] dark:bg-[#4E9670] text-white dark:text-[#0B1610] border-[#1B4D3E] dark:border-[#4E9670]'
+                    : 'bg-[#F6F5F1] dark:bg-[#222520] text-[#5C5B55] dark:text-[#A6A59D] border-[#E2DFD7] dark:border-[#2D302A]'
                 }`}
               >
-                <span className="w-4 h-3 border border-current rounded-xs inline-block" />
+                <span className="w-4 h-3 border border-current rounded-[2px] inline-block" />
                 <span>Landscape</span>
               </button>
               <button
                 type="button"
                 onClick={() => handleOrientationChange('portrait')}
-                className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 border ${
+                className={`min-h-[44px] px-3 rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-2 border cursor-pointer ${
                   orientation === 'portrait'
-                    ? 'bg-emerald-800 dark:bg-emerald-700 text-white border-emerald-800 shadow-xs'
-                    : 'bg-stone-50 dark:bg-stone-800 text-stone-700 dark:text-stone-300 border-stone-200 dark:border-stone-700'
+                    ? 'bg-[#1B4D3E] dark:bg-[#4E9670] text-white dark:text-[#0B1610] border-[#1B4D3E] dark:border-[#4E9670]'
+                    : 'bg-[#F6F5F1] dark:bg-[#222520] text-[#5C5B55] dark:text-[#A6A59D] border-[#E2DFD7] dark:border-[#2D302A]'
                 }`}
               >
-                <span className="w-3 h-4 border border-current rounded-xs inline-block" />
+                <span className="w-3 h-4 border border-current rounded-[2px] inline-block" />
                 <span>Portrait</span>
               </button>
             </div>
           </div>
 
-          {/* Checkboxes */}
+          {/* Options checkboxes */}
           {(type === 'whole' || type === 'allteachers' || type === 'class' || type === 'teacher' || type === 'allclasses') && (
-            <div className="space-y-2.5 pt-1 border-t border-stone-100 dark:border-stone-800">
+            <div className="space-y-1 pt-3 border-t border-[#E2DFD7] dark:border-[#2D302A]">
               <button
                 type="button"
                 onClick={handleToggleTimes}
-                className="w-full flex items-center gap-2.5 text-left text-xs font-bold text-stone-700 dark:text-stone-300 py-1"
+                className="w-full min-h-[44px] flex items-center gap-2.5 text-left text-xs font-semibold text-[#1C1D1A] dark:text-[#ECEBE6] cursor-pointer"
               >
                 {effShowTimes ? (
-                  <CheckSquare className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <CheckSquare className="w-4 h-4 text-[#1B4D3E] dark:text-[#6BB68E] shrink-0" />
                 ) : (
-                  <Square className="w-4 h-4 text-stone-400 shrink-0" />
+                  <Square className="w-4 h-4 text-[#7C7A72] shrink-0" />
                 )}
                 <span>{isCardLayout ? 'Show Time column' : 'Show period times in header'}</span>
               </button>
@@ -729,12 +726,12 @@ export const PrintStudioView: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleToggleBreak}
-                  className="w-full flex items-center gap-2.5 text-left text-xs font-bold text-stone-700 dark:text-stone-300 py-1"
+                  className="w-full min-h-[44px] flex items-center gap-2.5 text-left text-xs font-semibold text-[#1C1D1A] dark:text-[#ECEBE6] cursor-pointer"
                 >
                   {effShowBreak ? (
-                    <CheckSquare className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <CheckSquare className="w-4 h-4 text-[#1B4D3E] dark:text-[#6BB68E] shrink-0" />
                   ) : (
-                    <Square className="w-4 h-4 text-stone-400 shrink-0" />
+                    <Square className="w-4 h-4 text-[#7C7A72] shrink-0" />
                   )}
                   <span>{isCardLayout ? 'Show hatched break row' : 'Show hatched break column'}</span>
                 </button>
@@ -744,12 +741,12 @@ export const PrintStudioView: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleToggleOneSectionPerPage}
-                  className="w-full flex items-center gap-2.5 text-left text-xs font-bold text-stone-700 dark:text-stone-300 py-1"
+                  className="w-full min-h-[44px] flex items-center gap-2.5 text-left text-xs font-semibold text-[#1C1D1A] dark:text-[#ECEBE6] cursor-pointer"
                 >
                   {oneSectionPerPage ? (
-                    <CheckSquare className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <CheckSquare className="w-4 h-4 text-[#1B4D3E] dark:text-[#6BB68E] shrink-0" />
                   ) : (
-                    <Square className="w-4 h-4 text-stone-400 shrink-0" />
+                    <Square className="w-4 h-4 text-[#7C7A72] shrink-0" />
                   )}
                   <span>One section per page</span>
                 </button>
@@ -762,10 +759,10 @@ export const PrintStudioView: React.FC = () => {
             type="button"
             onClick={handlePrint}
             disabled={!!layoutError}
-            className={`w-full min-h-[46px] py-3 px-4 rounded-2xl text-sm font-bold shadow-sm transition flex items-center justify-center gap-2 ${
+            className={`w-full min-h-[48px] py-3 px-4 rounded-xl text-sm font-semibold transition-colors flex items-center justify-center gap-2 ${
               layoutError
-                ? 'bg-stone-300 dark:bg-stone-700 text-stone-500 dark:text-stone-400 cursor-not-allowed border border-stone-300 dark:border-stone-600'
-                : 'bg-emerald-800 hover:bg-emerald-900 text-white active:scale-98 cursor-pointer'
+                ? 'bg-[#EFECE5] dark:bg-[#222520] text-[#7C7A72] dark:text-[#82817A] cursor-not-allowed border border-[#E2DFD7] dark:border-[#2D302A]'
+                : 'bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] dark:hover:bg-[#5CA880] text-white dark:text-[#0B1610] cursor-pointer'
             }`}
             title={layoutError ? 'Some rows do not fit, reduce the size before printing' : 'Print Timetable'}
           >
@@ -774,84 +771,85 @@ export const PrintStudioView: React.FC = () => {
           </button>
         </div>
 
-        {/* Export Section */}
-        <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-3xl p-5 shadow-xs space-y-3">
+        {/* Excel Export Section */}
+        <div className="bg-white dark:bg-[#1A1C19] border border-[#E2DFD7] dark:border-[#2D302A] rounded-2xl p-4 sm:p-5 space-y-3">
           <div className="flex items-center gap-2">
-            <div className="p-1.5 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 rounded-lg">
-              <FileSpreadsheet className="w-4 h-4" />
-            </div>
+            <FileSpreadsheet className="w-4 h-4 text-[#1B4D3E] dark:text-[#6BB68E]" />
             <div>
-              <h3 className="text-xs font-bold text-stone-900 dark:text-stone-100">Export Timetable</h3>
-              <p className="text-[10px] text-stone-500">Excel Workbook (.xlsx)</p>
+              <h3 className="text-sm font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">Export to Excel</h3>
+              <p className="text-xs text-[#5C5B55] dark:text-[#A6A59D]">Multi-sheet workbook (.xlsx)</p>
             </div>
           </div>
           <button
             type="button"
             onClick={handleDownloadExcel}
             disabled={isExportingExcel}
-            className="w-full min-h-[42px] py-2.5 px-4 bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-2 active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+            className="w-full min-h-[44px] py-2.5 px-4 bg-[#F6F5F1] dark:bg-[#222520] hover:bg-[#E6F0EC] dark:hover:bg-[#192C23] border border-[#E2DFD7] dark:border-[#2D302A] text-[#1C1D1A] dark:text-[#ECEBE6] font-semibold text-xs rounded-xl transition-colors flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
           >
-            <Download className="w-4 h-4 text-emerald-200" />
+            <Download className="w-4 h-4 text-[#1B4D3E] dark:text-[#6BB68E]" />
             <span>{isExportingExcel ? 'Generating .xlsx...' : 'Download Excel (.xlsx)'}</span>
           </button>
         </div>
 
-        {/* Second header (subtitle below school name) - Whole School & All Teachers only */}
+        {/* Second header (Whole School & All Teachers only) */}
         {supportsSubtitle && (
-        <div className="p-4 bg-stone-100 dark:bg-stone-900/60 rounded-2xl border border-stone-200 dark:border-stone-800 text-[11px] text-stone-500 leading-relaxed space-y-2">
-          <label
-            htmlFor="print-second-header"
-            className="font-bold text-stone-700 dark:text-stone-300 flex items-center gap-1.5"
-          >
-            <Info className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Second Header</span>
-          </label>
-          <input
-            id="print-second-header"
-            type="text"
-            value={customSubtitle}
-            onChange={(e) => setCustomSubtitle(e.target.value)}
-            placeholder="e.g. Whole School Timetable 2026-27"
-            className="w-full px-3 py-2 text-xs rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-950 text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-emerald-600"
-          />
-          <p>Printed below the school name. Saved automatically. Leave empty to use the default title.</p>
-        </div>
+          <div className="bg-white dark:bg-[#1A1C19] rounded-2xl p-4 sm:p-5 border border-[#E2DFD7] dark:border-[#2D302A] space-y-2">
+            <label
+              htmlFor="print-second-header"
+              className="text-xs font-bold text-[#1C1D1A] dark:text-[#ECEBE6] flex items-center gap-1.5"
+            >
+              <Info className="w-3.5 h-3.5 text-[#1B4D3E] dark:text-[#6BB68E]" />
+              <span>Second Header</span>
+            </label>
+            <input
+              id="print-second-header"
+              type="text"
+              value={customSubtitle}
+              onChange={(e) => setCustomSubtitle(e.target.value)}
+              placeholder="e.g. Whole School Timetable 2026-27"
+              className="w-full min-h-[44px] px-3 py-2 text-xs rounded-xl border border-[#E2DFD7] dark:border-[#2D302A] bg-[#F6F5F1] dark:bg-[#222520] text-[#1C1D1A] dark:text-[#ECEBE6] placeholder:text-[#7C7A72] focus:outline-none focus:border-[#1B4D3E] dark:focus:border-[#4E9670]"
+            />
+            <p className="text-[11px] text-[#5C5B55] dark:text-[#A6A59D] leading-relaxed">
+              Printed below the school name. Saved automatically; leave empty for the default title.
+            </p>
+          </div>
         )}
       </div>
 
       {/* ---------------- RIGHT PANE: LIVE A4 PAPER PREVIEW ---------------- */}
       <div className="flex-1 w-full min-w-0 space-y-3" ref={previewContainerRef}>
-        {/* Warning bar if content overflows or rows are missing (Requirement 4) */}
         {layoutError && (
-          <div className="bg-red-50 dark:bg-red-950/70 border-2 border-red-500 text-red-900 dark:text-red-200 px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2.5 shadow-xs">
-            <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+          <div className="bg-[#FDF2F2] dark:bg-[#2A1818] border border-[#FECACA] dark:border-[#5C2323] text-[#991B1B] dark:text-[#FCA5A5] px-4 py-3 rounded-2xl text-xs font-semibold flex items-center gap-2.5">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>{layoutError}</span>
           </div>
         )}
 
-        {/* Status bar above preview (Requirement 6) */}
-        <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-2xl p-3 px-4 shadow-xs flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className={`text-xs font-bold px-2.5 py-1 rounded-full border ${readabilityStatus.color}`}>
-              {fontPt.toFixed(2)} pt · {readabilityStatus.label}
+        {/* Unboxed tabular status strip */}
+        <div className="bg-white dark:bg-[#1A1C19] border border-[#E2DFD7] dark:border-[#2D302A] rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[#5C5B55] dark:text-[#A6A59D]">
+            <span className={`font-bold font-mono ${readabilityStatus.textClass}`}>
+              {fontPt.toFixed(2)} pt ({readabilityStatus.label})
             </span>
-            <span className="text-xs font-bold text-stone-700 dark:text-stone-300">
+            <span aria-hidden="true">·</span>
+            <span className="font-semibold text-[#1C1D1A] dark:text-[#ECEBE6]">
               {layoutResult.pageCount} {layoutResult.pageCount === 1 ? 'Page' : 'Pages'}
             </span>
-            <span className="text-xs font-semibold px-2 py-0.5 rounded-lg bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-400 border border-stone-200 dark:border-stone-700">
-              Rows shown: <b className="text-stone-900 dark:text-stone-100">{layoutResult.totalRowsShown} of {layoutResult.totalExpectedRows}</b>
+            <span aria-hidden="true">·</span>
+            <span>
+              Rows <strong className="text-[#1C1D1A] dark:text-[#ECEBE6]">{layoutResult.totalRowsShown}/{layoutResult.totalExpectedRows}</strong>
             </span>
           </div>
 
-          <div className="flex items-center gap-2 text-xs font-medium text-stone-500">
-            <span>Last page: <b>{layoutResult.lastPageFullness}%</b> full</span>
-            <span className="text-stone-300 dark:text-stone-700">·</span>
-            <span>Zoom: <b>{Math.round(previewScale * 100)}%</b></span>
+          <div className="flex items-center gap-2 text-[#5C5B55] dark:text-[#A6A59D] font-mono">
+            <span>Last page <strong className="text-[#1C1D1A] dark:text-[#ECEBE6]">{layoutResult.lastPageFullness}%</strong></span>
+            <span aria-hidden="true">·</span>
+            <span>Zoom <strong className="text-[#1C1D1A] dark:text-[#ECEBE6]">{Math.round(previewScale * 100)}%</strong></span>
           </div>
         </div>
 
-        {/* Render stacked A4 pages */}
-        <div className="space-y-6 pb-12 flex flex-col items-center">
+        {/* Stacked A4 paper sheets */}
+        <div className="space-y-6 pb-8 flex flex-col items-center">
           {layoutResult.pages.map((page) => (
             <div
               key={page.pageNumber}
@@ -861,17 +859,16 @@ export const PrintStudioView: React.FC = () => {
               }}
               className="relative transition-all duration-150"
             >
-              {/* Scaled paper sheet (overflow-visible to prevent clipping rows) */}
               <div
                 style={{
                   width: pageWidthPx,
                   height: pageHeightPx,
                   transform: `scale(${previewScale})`,
                   transformOrigin: 'top left',
-                  padding: `${MARGIN_PX}px`, // 8mm padding
+                  padding: `${MARGIN_PX}px`,
                   boxSizing: 'border-box'
                 }}
-                className="bg-white text-black shadow-lg rounded-xs border border-stone-300 flex flex-col overflow-visible select-text font-sans"
+                className="bg-white text-black shadow-lg rounded-xs border border-[#CFCBC0] flex flex-col overflow-visible select-text font-sans"
               >
                 {page.customBodyHtml ? (
                   <div
@@ -881,7 +878,6 @@ export const PrintStudioView: React.FC = () => {
                   />
                 ) : (
                   <>
-                    {/* Title block on page 1 */}
                     {page.isFirstPage && (
                       <div
                         dangerouslySetInnerHTML={{ __html: page.headerHtml }}
@@ -889,7 +885,6 @@ export const PrintStudioView: React.FC = () => {
                       />
                     )}
 
-                    {/* Table with repeated header */}
                     <div
                       ref={(el) => { pageInnerRefs.current[page.pageNumber - 1] = el; }}
                       className="flex-1 flex flex-col min-h-0 overflow-visible"
