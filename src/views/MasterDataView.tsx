@@ -118,6 +118,9 @@ export const MasterDataView: React.FC = () => {
 
   const handleEdit = (idx: number) => {
     const isTypingName = document.activeElement === nameInputRef.current;
+    if (!isTypingName && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
     loadRecordIntoForm(idx, isTypingName);
     requestAnimationFrame(() => {
       const el = formCardRef.current;

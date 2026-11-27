@@ -60,6 +60,7 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
   const [slot2Draft, setSlot2Draft] = useState<Slot2 | null>(null);
   const [show2ndSlot, setShow2ndSlot] = useState<boolean>(false);
   const [isEditingRow, setIsEditingRow] = useState<boolean>(false);
+  const [lastDraftSyncKey, setLastDraftSyncKey] = useState<string>('');
 
   // Grid View filters & quick-edit drawer
   const [highlightTeacher, setHighlightTeacher] = useState<string>('');
@@ -124,16 +125,19 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
   const currentTeacher = currentClass?.[4]?.[selectedPeriodIdx] ?? '';
   const currentSlot2JSON = JSON.stringify(currentClass?.[5]?.[selectedPeriodIdx] ?? null);
 
-  useEffect(() => {
-    if (!currentClass) return;
+  // Synchronously sync drafts before DOM commit so stepping with < > or clicking Edit never flashes stale period data or phantom alerts
+  const draftSyncKey = currentClass
+    ? `${safeClassIdx}|${selectedPeriodIdx}|${currentClassName}|${currentSubject}|${currentTeacher}|${currentSlot2JSON}`
+    : '';
+  if (currentClass && lastDraftSyncKey !== draftSyncKey) {
+    setLastDraftSyncKey(draftSyncKey);
     setSubjectDraft(currentSubject);
     setTeacherDraft(currentTeacher);
     const s2 = JSON.parse(currentSlot2JSON);
     setSlot2Draft(s2 ? { ...s2 } : null);
     setShow2ndSlot(!!s2);
     setIsEditingRow(!!(currentSubject || currentTeacher || s2));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [safeClassIdx, selectedPeriodIdx, currentClassName, currentSubject, currentTeacher, currentSlot2JSON]);
+  }
 
   // Sync quick cell drawer drafts whenever quickCell changes
   const openQuickCell = useCallback((ci: number, pi: number) => {
@@ -151,8 +155,34 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
   dataClassesRef.current = data.classes;
 
   const editorCardRef = useRef<HTMLDivElement | null>(null);
+  const classStripRef = useRef<HTMLDivElement | null>(null);
+  const periodStripRef = useRef<HTMLDivElement | null>(null);
+
+  // Horizontally keep the active class chip visible without ever touching vertical page scroll
+  useEffect(() => {
+    const strip = classStripRef.current;
+    if (!strip) return;
+    const chip = strip.querySelector<HTMLElement>(`[data-class-idx="${safeClassIdx}"]`);
+    if (!chip) return;
+    const targetLeft = chip.offsetLeft - (strip.clientWidth - chip.offsetWidth) / 2;
+    strip.scrollTo({ left: Math.max(0, targetLeft), behavior: 'smooth' });
+  }, [safeClassIdx, editorMode]);
+
+  // Horizontally keep the active period chip visible without ever touching vertical page scroll
+  useEffect(() => {
+    const strip = periodStripRef.current;
+    if (!strip) return;
+    const chip = strip.querySelector<HTMLElement>(`[data-period-idx="${selectedPeriodIdx}"]`);
+    if (!chip) return;
+    const targetLeft = chip.offsetLeft - (strip.clientWidth - chip.offsetWidth) / 2;
+    strip.scrollTo({ left: Math.max(0, targetLeft), behavior: 'smooth' });
+  }, [selectedPeriodIdx, editorMode]);
 
   const selectPeriodAndScrollToEditor = useCallback((pi: number) => {
+    // Release focus on the tapped row/pencil button so mobile browsers don't fight the upward scroll
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
     setSelectedPeriodIdx(pi);
     requestAnimationFrame(() => {
       const el = editorCardRef.current;
@@ -699,13 +729,14 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
               <ChevronLeft className="w-4 h-4" />
             </button>
 
-            <div className="flex-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+            <div ref={classStripRef} className="relative flex-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
               {data.classes.map((c, i) => {
                 const filled = c[3].filter(Boolean).length;
                 const isActive = safeClassIdx === i;
                 return (
                   <button
                     key={`${i}-${c[0]}`}
+                    data-class-idx={i}
                     type="button"
                     onClick={() => setSelectedClassIdx(i)}
                     className={`min-h-[44px] px-3.5 rounded-xl text-sm font-semibold whitespace-nowrap transition-colors flex items-center gap-2 border ${
@@ -781,7 +812,7 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
               </div>
 
               {/* Compact Period Progress Strip (P1..Pn) */}
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              <div ref={periodStripRef} className="relative flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                 {data.periods.map((p, pi) => {
                   const sub = currentClass[3][pi];
                   const tea = currentClass[4][pi];
@@ -794,6 +825,7 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                   return (
                     <button
                       key={p}
+                      data-period-idx={pi}
                       type="button"
                       onClick={() => setSelectedPeriodIdx(pi)}
                       className={`min-h-[44px] min-w-[44px] px-2.5 rounded-xl text-xs font-bold tabular-nums transition-colors border shrink-0 flex flex-col items-center justify-center ${
