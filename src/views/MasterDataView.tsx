@@ -36,6 +36,7 @@ export const MasterDataView: React.FC = () => {
   const [editingIdx, setEditingIdx] = useState<number>(-1);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const formCardRef = useRef<HTMLDivElement | null>(null);
 
   // Form states
   const [nameInput, setNameInput] = useState('');
@@ -118,6 +119,16 @@ export const MasterDataView: React.FC = () => {
   const handleEdit = (idx: number) => {
     const isTypingName = document.activeElement === nameInputRef.current;
     loadRecordIntoForm(idx, isTypingName);
+    requestAnimationFrame(() => {
+      const el = formCardRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const headerOffset = 68;
+      if (rect.top < headerOffset || rect.top > window.innerHeight * 0.5) {
+        const targetY = Math.max(0, window.scrollY + rect.top - headerOffset);
+        window.scrollTo({ top: targetY, behavior: 'smooth' });
+      }
+    });
   };
 
   const saveCurrentRecord = (): boolean => {
@@ -476,7 +487,10 @@ export const MasterDataView: React.FC = () => {
       {/* Desktop 2-column layout: Sticky Form (5 cols) + Searchable List (7 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         {/* Form Card */}
-        <div className="lg:col-span-5 bg-white dark:bg-[#1A1C19] rounded-2xl p-4 sm:p-5 border border-[#E2DFD7] dark:border-[#2D302A] lg:sticky lg:top-[68px]">
+        <div
+          ref={formCardRef}
+          className="lg:col-span-5 scroll-mt-[68px] bg-white dark:bg-[#1A1C19] rounded-2xl p-4 sm:p-5 border border-[#E2DFD7] dark:border-[#2D302A] lg:sticky lg:top-[68px]"
+        >
           <div className="flex items-center justify-between gap-2 mb-3.5">
             <h3 className="text-sm font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">
               {editingIdx >= 0

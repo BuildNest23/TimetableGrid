@@ -5,6 +5,7 @@ import { useTimetable, computeClassSubjectRepeats, SubjectConflictItem } from '.
 import { useToast } from '../context/ToastContext';
 import { useBackClose } from '../hooks/useBackClose';
 import { Slot2, ClassItem, DAY_NAMES } from '../types/timetable';
+import { formatPeriodsCompact } from '../utils/periodsDW';
 import { MaterialBottomSheet } from '../components/MaterialBottomSheet';
 import { ConfirmModal, ConfirmDialogOptions } from '../components/ConfirmModal';
 import {
@@ -298,14 +299,14 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
       onSelect,
       getOptionMeta: (t) => {
         const busyIn = getTeacherBusyClass(pi, t, ci);
-        const load = getTeacherTotalPeriods(t);
+        const loadLabel = formatPeriodsCompact(getTeacherTotalPeriods(t), data.daysPerWeek, data.periodsDisplay);
         if (busyIn) {
-          return { label: `In ${busyIn} · ${load}p`, tone: 'busy' };
+          return { label: `In ${busyIn} · ${loadLabel}`, tone: 'busy' };
         }
-        return { label: `Free · ${load}p`, tone: 'free' };
+        return { label: `Free · ${loadLabel}`, tone: 'free' };
       }
     });
-  }, [data.teachers, getTeacherBusyClass, getTeacherTotalPeriods]);
+  }, [data.teachers, data.daysPerWeek, data.periodsDisplay, getTeacherBusyClass, getTeacherTotalPeriods]);
 
   // Open subject picker showing soft indigo hints for subjects already scheduled in this class
   const openSmartSubjectPicker = useCallback((
@@ -1332,7 +1333,12 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                     options: ['(All teachers)', ...data.teachers],
                     current: highlightTeacher || '(All teachers)',
                     getOptionMeta: (val) =>
-                      val === '(All teachers)' ? null : { label: `${getTeacherTotalPeriods(val)}p`, tone: 'muted' },
+                      val === '(All teachers)'
+                        ? null
+                        : {
+                            label: formatPeriodsCompact(getTeacherTotalPeriods(val), data.daysPerWeek, data.periodsDisplay),
+                            tone: 'muted'
+                          },
                     onSelect: (v) => setHighlightTeacher(v === '(All teachers)' ? '' : v)
                   })
                 }

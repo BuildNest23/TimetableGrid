@@ -186,6 +186,10 @@ function normalize(raw: Partial<TimetableData>): TimetableData {
     }))
     .filter(ex => ex.className && ex.subject && ex.periods.length > 0 && ex.days.length > 0);
 
+  if (base.periodsDisplay !== 'day' && base.periodsDisplay !== 'week' && base.periodsDisplay !== 'month') {
+    base.periodsDisplay = 'day';
+  }
+
   return base;
 }
 

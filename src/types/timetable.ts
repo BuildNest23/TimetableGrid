@@ -68,7 +68,7 @@ export interface FridayTimings {
   combined: boolean;
 }
 
-export type PeriodsDisplay = 'day' | 'week' | 'both';
+export type PeriodsDisplay = 'day' | 'week' | 'month' | 'both';
 
 export interface TimetableData {
   schoolName: string;
@@ -182,7 +182,7 @@ export const EMPTY_TIMETABLE_DATA: TimetableData = {
   substituteRecommendWorkload: true,
   substituteRecommendGroup: true,
   hideEmptyTeachersInTT: false,
-  periodsDisplay: 'both',
+  periodsDisplay: 'day',
   printSize: 'm',
   printOrientation: 'landscape',
   printFontPt: 7.5,

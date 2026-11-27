@@ -3,7 +3,7 @@ import { useTimetable, TimetableIssue } from '../context/TimetableContext';
 import { useToast } from '../context/ToastContext';
 import { useShare, triggerBlobDownload } from '../context/ShareContext';
 import { ConfirmModal, ConfirmDialogOptions } from '../components/ConfirmModal';
-import { ActiveTab, PeriodTime, DAY_NAMES } from '../types/timetable';
+import { ActiveTab, PeriodTime, PeriodsDisplay, DAY_NAMES } from '../types/timetable';
 import {
   Settings,
   Clock,
@@ -1139,18 +1139,18 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
           </div>
 
           <div>
-            <label className={labelCls}>Show Teacher Periods</label>
+            <label className={labelCls}>Teacher Period Load</label>
             <select
-              value={data.periodsDisplay || 'both'}
+              value={data.periodsDisplay || 'day'}
               onChange={(e) => {
-                const v = e.target.value as 'day' | 'week' | 'both';
+                const v = e.target.value as PeriodsDisplay;
                 updateData(prev => ({ ...prev, periodsDisplay: v }), true);
               }}
               className={fieldCls}
             >
-              <option value="day">Per Day (Periods/Day)</option>
-              <option value="week">Per Week (Periods/Week)</option>
-              <option value="both">Both, e.g. 3/15 (Periods Day/Week)</option>
+              <option value="day">Daily (Periods/Day — Default)</option>
+              <option value="week">Weekly (Periods/Week)</option>
+              <option value="month">Monthly (Periods/Month · 4 weeks)</option>
             </select>
           </div>
 

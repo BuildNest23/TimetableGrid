@@ -1,6 +1,6 @@
 import { TimetableData, printYear } from '../types/timetable';
 import { esc } from './printHtml';
-import { formatPeriodsDW, periodsHeading } from './periodsDW';
+import { formatPeriodsDW, periodsHeading, periodsModeLabel } from './periodsDW';
 
 /**
  * Black-and-white document builders for the Teachers Roster, Substitute Sheet
@@ -150,7 +150,7 @@ export function buildRosterDoc(
   const groupClass = (g: string): string =>
     g === 'Science' ? '' : g === 'Arts' ? 'g-arts' : g === 'IT' ? 'g-it' : 'g-other';
   const inchargeTeachers = new Set(data.classes.map(c => c[1]).filter(Boolean));
-  const modeLabel = data.periodsDisplay === 'day' ? 'Per Day' : data.periodsDisplay === 'week' ? 'Per Week' : 'Day/Week';
+  const modeLabel = periodsModeLabel(data.periodsDisplay);
 
   const rows = data.teachers.map(t => {
     const info = data.teacherInfo[t] || { qual: '', rank: '', desig: '' };
