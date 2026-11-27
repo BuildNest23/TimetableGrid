@@ -662,7 +662,8 @@ function cellText(c: ClassItem, p: number): string {
   let t = `${sub || '—'} / ${tea || '—'}`;
   if (s2) {
     if (s2.mode === 'same') {
-      t += ` + ${s2.subject || '—'} (same teacher)`;
+      const d = (s2.days || []).map(i => (DAY_NAMES[i] || '').slice(0, 3)).join(', ');
+      t += ` + ${s2.subject || '—'} (same teacher${d ? ` · ${d}` : ''})`;
     } else if (s2.mode === 'parallel') {
       t += ` + ${s2.subject || '—'} / ${s2.teacher || '—'} (parallel)`;
     } else {

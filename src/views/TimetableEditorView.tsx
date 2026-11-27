@@ -33,7 +33,7 @@ interface TimetableEditorViewProps {
 const MODE_HELP: Record<'parallel' | 'rotation' | 'same', string> = {
   parallel: 'Both subjects run simultaneously every day (e.g., Bio Lab & Computer Lab).',
   rotation: '2nd subject replaces the 1st subject on the selected weekdays below.',
-  same: 'Same teacher covers both subjects together without double-counting weekly load.'
+  same: 'Same teacher covers both subjects without double-counting load. Leave days unselected to hide days on the timetable.'
 };
 
 export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initialJump, onJumpHandled }) => {
@@ -1062,7 +1062,7 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                                 subject: prev?.subject || '',
                                 teacher: teacherDraft,
                                 mode: 'same',
-                                days: prev?.days?.length ? prev.days : Array.from({ length: data.daysPerWeek }, (_, k) => k)
+                                days: prev?.mode === 'same' ? (prev.days || []) : []
                               }));
                             }
                           }}
@@ -1161,10 +1161,21 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
 
                     {(slot2Draft?.mode === 'rotation' || slot2Draft?.mode === 'same') && (
                       <div>
-                        <div className="text-xs font-semibold text-[#5C5B55] dark:text-[#A6A59D] mb-1.5">
-                          {slot2Draft.mode === 'rotation'
-                            ? 'Active days for 2nd subject:'
-                            : 'Active days for combined subjects:'}
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
+                          <span className="text-xs font-semibold text-[#5C5B55] dark:text-[#A6A59D]">
+                            {slot2Draft.mode === 'rotation'
+                              ? 'Active days for 2nd subject:'
+                              : 'Days for 2nd subject (optional):'}
+                          </span>
+                          {slot2Draft.mode === 'same' && (slot2Draft.days || []).length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setSlot2Draft(prev => ({ ...prev!, days: [] }))}
+                              className="text-xs font-semibold text-[#1B4D3E] dark:text-[#6BB68E] hover:underline px-1"
+                            >
+                              Clear days
+                            </button>
+                          )}
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                           {DAY_NAMES.slice(0, data.daysPerWeek).map((dayName, dIdx) => {
@@ -1178,7 +1189,7 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                                   const next = isDayOn
                                     ? cur.filter(x => x !== dIdx)
                                     : [...cur, dIdx].sort((a, b) => a - b);
-                                  if (next.length === 0) return;
+                                  if (slot2Draft.mode === 'rotation' && next.length === 0) return;
                                   setSlot2Draft(prev => ({ ...prev!, days: next }));
                                 }}
                                 className={`min-h-[44px] min-w-[48px] px-3 rounded-xl text-xs font-semibold transition-colors border ${
@@ -1192,6 +1203,11 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                             );
                           })}
                         </div>
+                        {slot2Draft.mode === 'same' && (slot2Draft.days || []).length === 0 && (
+                          <p className="text-[11px] text-[#7C7A72] dark:text-[#82817A] mt-1.5 leading-relaxed">
+                            No days selected — days won&apos;t show on the timetable (teacher decides when to teach the 2nd subject).
+                          </p>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1826,7 +1842,12 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                                 subject: prev?.subject || '',
                                 teacher: mode === 'same' ? qTeacher : (prev?.teacher || ''),
                                 mode,
-                                days: mode === 'parallel' ? [] : (prev?.days?.length ? prev.days : [data.daysPerWeek - 1])
+                                days:
+                                  mode === 'parallel'
+                                    ? []
+                                    : mode === 'same'
+                                      ? (prev?.mode === 'same' ? (prev.days || []) : [])
+                                      : (prev?.days?.length ? prev.days : [data.daysPerWeek - 1])
                               }))
                             }
                             className={`min-h-[38px] rounded-lg ${
@@ -1897,29 +1918,50 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                       )}
 
                       {(qSlot2?.mode === 'rotation' || qSlot2?.mode === 'same') && (
-                        <div className="flex flex-wrap gap-1.5">
-                          {DAY_NAMES.slice(0, data.daysPerWeek).map((dayName, dIdx) => {
-                            const on = (qSlot2.days || []).includes(dIdx);
-                            return (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-[#5C5B55] dark:text-[#A6A59D]">
+                              {qSlot2.mode === 'rotation' ? 'Active days:' : 'Days (optional):'}
+                            </span>
+                            {qSlot2.mode === 'same' && (qSlot2.days || []).length > 0 && (
                               <button
-                                key={dayName}
                                 type="button"
-                                onClick={() => {
-                                  const cur = qSlot2.days || [];
-                                  const next = on ? cur.filter(x => x !== dIdx) : [...cur, dIdx].sort((a, b) => a - b);
-                                  if (!next.length) return;
-                                  setQSlot2(prev => ({ ...prev!, days: next }));
-                                }}
-                                className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold border ${
-                                  on
-                                    ? 'bg-[#1B4D3E] dark:bg-[#4E9670] text-white dark:text-[#0B1610] border-transparent'
-                                    : 'bg-[#F6F5F1] dark:bg-[#222520] text-[#5C5B55] dark:text-[#A6A59D] border-[#E2DFD7] dark:border-[#2D302A]'
-                                }`}
+                                onClick={() => setQSlot2(prev => ({ ...prev!, days: [] }))}
+                                className="text-xs font-semibold text-[#1B4D3E] dark:text-[#6BB68E] hover:underline px-1"
                               >
-                                {dayName.slice(0, 3)}
+                                Clear days
                               </button>
-                            );
-                          })}
+                            )}
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {DAY_NAMES.slice(0, data.daysPerWeek).map((dayName, dIdx) => {
+                              const on = (qSlot2.days || []).includes(dIdx);
+                              return (
+                                <button
+                                  key={dayName}
+                                  type="button"
+                                  onClick={() => {
+                                    const cur = qSlot2.days || [];
+                                    const next = on ? cur.filter(x => x !== dIdx) : [...cur, dIdx].sort((a, b) => a - b);
+                                    if (qSlot2.mode === 'rotation' && !next.length) return;
+                                    setQSlot2(prev => ({ ...prev!, days: next }));
+                                  }}
+                                  className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold border ${
+                                    on
+                                      ? 'bg-[#1B4D3E] dark:bg-[#4E9670] text-white dark:text-[#0B1610] border-transparent'
+                                      : 'bg-[#F6F5F1] dark:bg-[#222520] text-[#5C5B55] dark:text-[#A6A59D] border-[#E2DFD7] dark:border-[#2D302A]'
+                                  }`}
+                                >
+                                  {dayName.slice(0, 3)}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {qSlot2.mode === 'same' && (qSlot2.days || []).length === 0 && (
+                            <p className="text-[11px] text-[#7C7A72] dark:text-[#82817A] leading-relaxed">
+                              No days selected — days won&apos;t show on the timetable.
+                            </p>
+                          )}
                         </div>
                       )}
                     </div>
