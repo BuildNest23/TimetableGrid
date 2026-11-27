@@ -38,7 +38,7 @@ export const TopAppBar: React.FC<TopAppBarProps> = ({ onOpenHelp, activeViewTitl
 
   return (
     <>
-      <header className="sticky top-0 z-30 h-[52px] bg-[#F6F5F1]/92 dark:bg-[#111210]/92 backdrop-blur-md border-b border-[#E2DFD7] dark:border-[#2D302A] transition-colors">
+      <header className="sticky top-0 z-40 h-[52px] bg-[#F6F5F1]/92 dark:bg-[#111210]/92 backdrop-blur-md border-b border-[#E2DFD7] dark:border-[#2D302A] transition-colors">
         <div className="h-full max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2">
           {/* Left: Brand on mobile, Page Title on desktop */}
           <div className="flex items-center gap-2.5 min-w-0">

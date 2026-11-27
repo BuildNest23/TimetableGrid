@@ -149,6 +149,22 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
   const dataClassesRef = useRef(data.classes);
   dataClassesRef.current = data.classes;
 
+  const editorCardRef = useRef<HTMLDivElement | null>(null);
+
+  const selectPeriodAndScrollToEditor = useCallback((pi: number) => {
+    setSelectedPeriodIdx(pi);
+    requestAnimationFrame(() => {
+      const el = editorCardRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const headerOffset = 68;
+      if (rect.top < headerOffset || rect.top > window.innerHeight * 0.5) {
+        const targetY = Math.max(0, window.scrollY + rect.top - headerOffset);
+        window.scrollTo({ top: targetY, behavior: 'smooth' });
+      }
+    });
+  }, [setSelectedPeriodIdx]);
+
   useEffect(() => {
     if (!initialJump || initialJump.period === undefined || (!initialJump.teacher && !initialJump.className)) return;
     const p = initialJump.period;
@@ -720,7 +736,10 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
           {/* 2-Column Split on Desktop (Editor left 7 cols, Periods Overview right 5 cols) */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
             {/* LEFT: Period Editor Card */}
-            <div className="lg:col-span-7 bg-white dark:bg-[#1A1C19] rounded-2xl p-4 sm:p-5 border border-[#E2DFD7] dark:border-[#2D302A] space-y-4">
+            <div
+              ref={editorCardRef}
+              className="lg:col-span-7 scroll-mt-[68px] bg-white dark:bg-[#1A1C19] rounded-2xl p-4 sm:p-5 border border-[#E2DFD7] dark:border-[#2D302A] space-y-4"
+            >
               {/* Editor Header + Prev/Next Period Stepper */}
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
@@ -1197,7 +1216,7 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                   return (
                     <div
                       key={p}
-                      onClick={() => setSelectedPeriodIdx(pi)}
+                      onClick={() => selectPeriodAndScrollToEditor(pi)}
                       className={`px-3.5 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer transition-colors ${
                         isSelected
                           ? 'bg-[#E6F0EC]/70 dark:bg-[#192C23]/80'
@@ -1272,7 +1291,7 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                       <div className="flex items-center gap-0.5 shrink-0" onClick={e => e.stopPropagation()}>
                         <button
                           type="button"
-                          onClick={() => setSelectedPeriodIdx(pi)}
+                          onClick={() => selectPeriodAndScrollToEditor(pi)}
                           className="min-h-[44px] min-w-[44px] flex items-center justify-center text-[#1B4D3E] dark:text-[#6BB68E] hover:bg-[#E6F0EC] dark:hover:bg-[#192C23] rounded-xl transition-colors"
                           title="Edit period"
                           aria-label={`Edit Period ${p}`}
@@ -1371,7 +1390,7 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
           </div>
 
           {/* Sticky Matrix Table */}
-          <div className="bg-white dark:bg-[#1A1C19] rounded-2xl border border-[#E2DFD7] dark:border-[#2D302A] overflow-hidden">
+          <div className="relative z-0 isolate bg-white dark:bg-[#1A1C19] rounded-2xl border border-[#E2DFD7] dark:border-[#2D302A] overflow-hidden">
             <div className="overflow-auto max-h-[68vh]">
               <table className="w-full text-left text-xs border-collapse">
                 <thead>
