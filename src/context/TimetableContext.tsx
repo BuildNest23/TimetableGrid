@@ -2,9 +2,11 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import {
   TimetableData,
   EMPTY_TIMETABLE_DATA,
+  ClassItem,
   Slot2,
   LongLeave,
   SubstituteBoard,
+  SubjectConflictException,
   DAY_NAMES
 } from '../types/timetable';
 import {
@@ -26,11 +28,18 @@ interface ConflictItem {
   classes: string[];
 }
 
+export interface SubjectConflictItem {
+  periods: number[]; // sorted 0-indexed period indices
+  days: number[];    // sorted 0-indexed weekday indices
+}
+
 export interface TimetableIssue {
   level: 'error' | 'warn' | 'info';
   kind: string;
   period?: number;
   teacher?: string;
+  className?: string;
+  subject?: string;
   text: string;
 }
 
@@ -56,6 +65,7 @@ interface TimetableContextType {
   getTeacherTotalPeriods: (teacher: string) => number;
   getTeacherPeriodsOnDay: (teacher: string, dayIndex: number) => number;
   computeConflicts: () => Record<string, ConflictItem>[];
+  computeSubjectConflicts: () => Record<string, Record<string, SubjectConflictItem>>;
   collectTimetableIssues: () => TimetableIssue[];
   teacherPeriodSummary: (teacher: string, periodIndex: number) => string;
   getLeavesForDate: (dateKey: string) => string[];
@@ -63,6 +73,8 @@ interface TimetableContextType {
   getLongLeavesForDate: (dateKey: string) => LongLeave[];
   markConflictIntentional: (period: number, teacher: string, classes: string[], days: number[]) => void;
   removeConflictException: (index: number) => void;
+  markSubjectRepeatIntentional: (className: string, subject: string, periods: number[], days: number[]) => void;
+  removeSubjectConflictException: (index: number) => void;
   cascadeTeacherRename: (
     oldName: string,
     newName: string,
@@ -150,7 +162,101 @@ function normalize(raw: Partial<TimetableData>): TimetableData {
   });
   base.substituteBoards = boards;
 
+  // Subject conflict exceptions: keep well-formed entries within period/day bounds
+  const rawSubEx = Array.isArray(base.subjectConflictExceptions) ? base.subjectConflictExceptions : [];
+  base.subjectConflictExceptions = rawSubEx
+    .filter(ex => ex && typeof ex === 'object' && typeof ex.className === 'string' && typeof ex.subject === 'string')
+    .map(ex => ({
+      className: ex.className.trim(),
+      subject: ex.subject.trim(),
+      periods: Array.from(
+        new Set(
+          (Array.isArray(ex.periods) ? ex.periods : []).filter(
+            p => Number.isInteger(p) && p >= 0 && p < base.periods.length
+          )
+        )
+      ).sort((a, b) => a - b),
+      days: Array.from(
+        new Set(
+          (Array.isArray(ex.days) ? ex.days : []).filter(
+            d => Number.isInteger(d) && d >= 0 && d < base.daysPerWeek
+          )
+        )
+      ).sort((a, b) => a - b)
+    }))
+    .filter(ex => ex.className && ex.subject && ex.periods.length > 0 && ex.days.length > 0);
+
   return base;
+}
+
+/**
+ * Shared day-aware helper: detects subjects assigned more than once to the same class
+ * on the same weekday (accounting for 2nd-slot rotation, parallel, and same-teacher modes).
+ */
+export function computeClassSubjectRepeats(
+  cls: ClassItem,
+  periodsCount: number,
+  daysPerWeek: number,
+  exceptions: SubjectConflictException[] = []
+): Record<string, SubjectConflictItem> {
+  const className = cls[0];
+  const agg: Record<string, { periods: Set<number>; days: Set<number> }> = {};
+
+  for (let d = 0; d < daysPerWeek; d++) {
+    const bySubject: Record<string, number[]> = {};
+
+    for (let pi = 0; pi < periodsCount; pi++) {
+      const s1 = (cls[3]?.[pi] || '').trim();
+      const s2 = cls[5]?.[pi] || null;
+
+      let slot1Active = true;
+      if (s2 && s2.mode === 'rotation' && Array.isArray(s2.days) && s2.days.includes(d)) {
+        slot1Active = false;
+      }
+
+      if (s1 && slot1Active) {
+        if (!bySubject[s1]) bySubject[s1] = [];
+        bySubject[s1].push(pi);
+      }
+
+      const s2Sub = s2 ? (s2.subject || '').trim() : '';
+      if (s2 && s2Sub) {
+        const slot2Active =
+          s2.mode === 'parallel' ||
+          (s2.mode === 'rotation' && Array.isArray(s2.days) && s2.days.includes(d)) ||
+          (s2.mode === 'same' && (!Array.isArray(s2.days) || s2.days.length === 0 || s2.days.includes(d)));
+        if (slot2Active) {
+          if (!bySubject[s2Sub]) bySubject[s2Sub] = [];
+          bySubject[s2Sub].push(pi);
+        }
+      }
+    }
+
+    Object.entries(bySubject).forEach(([subject, entries]) => {
+      if (entries.length <= 1) return;
+      const uniquePeriods = Array.from(new Set(entries)).sort((a, b) => a - b);
+
+      const isSuppressed = exceptions.some(ex => {
+        if (ex.className !== className || ex.subject !== subject || !ex.days.includes(d)) return false;
+        if (ex.periods.length !== uniquePeriods.length) return false;
+        return uniquePeriods.every(p => ex.periods.includes(p));
+      });
+      if (isSuppressed) return;
+
+      if (!agg[subject]) agg[subject] = { periods: new Set(), days: new Set() };
+      agg[subject].days.add(d);
+      uniquePeriods.forEach(p => agg[subject].periods.add(p));
+    });
+  }
+
+  const out: Record<string, SubjectConflictItem> = {};
+  Object.keys(agg).forEach(subject => {
+    out[subject] = {
+      periods: Array.from(agg[subject].periods).sort((a, b) => a - b),
+      days: Array.from(agg[subject].days).sort((a, b) => a - b)
+    };
+  });
+  return out;
 }
 
 /**
@@ -470,10 +576,22 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     });
   }, [data.periods, data.daysPerWeek, data.classes, data.conflictExceptions]);
 
+  const computeSubjectConflicts = useCallback(() => {
+    const out: Record<string, Record<string, SubjectConflictItem>> = {};
+    const exceptions = data.subjectConflictExceptions || [];
+    data.classes.forEach(cls => {
+      const repeats = computeClassSubjectRepeats(cls, data.periods.length, data.daysPerWeek, exceptions);
+      if (Object.keys(repeats).length > 0) {
+        out[cls[0]] = repeats;
+      }
+    });
+    return out;
+  }, [data.classes, data.periods.length, data.daysPerWeek, data.subjectConflictExceptions]);
+
   const collectTimetableIssues = useCallback((): TimetableIssue[] => {
     const issues: TimetableIssue[] = [];
 
-    // 1. Conflict warnings
+    // 1. Teacher double-booking conflict warnings
     const conflicts = computeConflicts();
     conflicts.forEach((pConflicts, pi) => {
       Object.entries(pConflicts).forEach(([t, item]) => {
@@ -484,6 +602,25 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           period: pi,
           teacher: t,
           text: `Period ${data.periods[pi]}: ${t} is double-booked across ${item.classes.join(" + ")} on ${dStr}.`
+        });
+      });
+    });
+
+    // 1b. Duplicate subject warnings (per class, day-aware)
+    const subjectConflicts = computeSubjectConflicts();
+    Object.entries(subjectConflicts).forEach(([className, map]) => {
+      Object.entries(map).forEach(([subject, item]) => {
+        const pStr = item.periods.map(pi => `P${data.periods[pi] ?? pi + 1}`).join(" & ");
+        const dStr = item.days.length === data.daysPerWeek
+          ? 'all days'
+          : item.days.map(d => DAY_NAMES[d].slice(0, 3)).join(", ");
+        issues.push({
+          level: 'warn',
+          kind: 'SubjectRepeat',
+          period: item.periods[item.periods.length - 1],
+          className,
+          subject,
+          text: `${className}: ${subject} is repeated in ${pStr} (${dStr}).`
         });
       });
     });
@@ -513,7 +650,7 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     });
 
     return issues;
-  }, [computeConflicts, data.periods, data.classes, data.teachers, getTeacherTotalPeriods]);
+  }, [computeConflicts, computeSubjectConflicts, data.periods, data.daysPerWeek, data.classes, data.teachers, getTeacherTotalPeriods]);
 
   const teacherPeriodSummary = useCallback((teacher: string, periodIndex: number): string => {
     const matches: string[] = [];
@@ -605,6 +742,47 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     });
   }, [updateData]);
 
+  const markSubjectRepeatIntentional = useCallback((
+    className: string,
+    subject: string,
+    periods: number[],
+    days: number[]
+  ) => {
+    const sortedPeriods = Array.from(new Set(periods)).sort((a, b) => a - b);
+    const sortedDays = Array.from(new Set(days)).sort((a, b) => a - b);
+    updateData(prev => {
+      const exs = [...(prev.subjectConflictExceptions || [])];
+      const existingIdx = exs.findIndex(
+        ex =>
+          ex.className === className &&
+          ex.subject === subject &&
+          ex.periods.length === sortedPeriods.length &&
+          sortedPeriods.every(p => ex.periods.includes(p))
+      );
+      if (existingIdx >= 0) {
+        const mergedDays = Array.from(new Set([...exs[existingIdx].days, ...sortedDays])).sort((a, b) => a - b);
+        if (mergedDays.length === exs[existingIdx].days.length) return prev;
+        exs[existingIdx] = { ...exs[existingIdx], days: mergedDays };
+        return { ...prev, subjectConflictExceptions: exs };
+      }
+      return {
+        ...prev,
+        subjectConflictExceptions: [
+          ...exs,
+          { className, subject, periods: sortedPeriods, days: sortedDays }
+        ]
+      };
+    });
+  }, [updateData]);
+
+  const removeSubjectConflictException = useCallback((index: number) => {
+    updateData(prev => {
+      const exs = [...(prev.subjectConflictExceptions || [])];
+      exs.splice(index, 1);
+      return { ...prev, subjectConflictExceptions: exs };
+    });
+  }, [updateData]);
+
   const cascadeTeacherRename = useCallback((
     oldName: string,
     newName: string,
@@ -690,7 +868,15 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return [c[0], c[1], c[2], subjects, c[4], slot2s] as typeof c;
       });
       const nextSubjects = prev.subjects.map(s => s === oldName ? newName : s);
-      return { ...prev, classes: nextClasses, subjects: nextSubjects };
+      const nextSubjectExceptions = (prev.subjectConflictExceptions || []).map(ex =>
+        ex.subject === oldName ? { ...ex, subject: newName } : ex
+      );
+      return {
+        ...prev,
+        classes: nextClasses,
+        subjects: nextSubjects,
+        subjectConflictExceptions: nextSubjectExceptions
+      };
     });
   }, [updateData]);
 
@@ -711,7 +897,15 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         ...ex,
         classes: ex.classes.map(cn => cn === oldName ? newName : cn)
       }));
-      return { ...prev, classes: nextClasses, conflictExceptions: nextExceptions };
+      const nextSubjectExceptions = (prev.subjectConflictExceptions || []).map(ex =>
+        ex.className === oldName ? { ...ex, className: newName } : ex
+      );
+      return {
+        ...prev,
+        classes: nextClasses,
+        conflictExceptions: nextExceptions,
+        subjectConflictExceptions: nextSubjectExceptions
+      };
     });
   }, [updateData]);
 
@@ -860,6 +1054,7 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         getTeacherTotalPeriods,
         getTeacherPeriodsOnDay,
         computeConflicts,
+        computeSubjectConflicts,
         collectTimetableIssues,
         teacherPeriodSummary,
         getLeavesForDate,
@@ -867,6 +1062,8 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         getLongLeavesForDate,
         markConflictIntentional,
         removeConflictException,
+        markSubjectRepeatIntentional,
+        removeSubjectConflictException,
         cascadeTeacherRename,
         cascadeSubjectRename,
         cascadeClassRename,

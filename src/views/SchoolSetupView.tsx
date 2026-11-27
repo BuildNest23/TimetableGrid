@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 
 interface SchoolSetupViewProps {
-  onNavigate?: (tab: ActiveTab, ctx?: { period?: number; teacher?: string }) => void;
+  onNavigate?: (tab: ActiveTab, ctx?: { period?: number; teacher?: string; className?: string }) => void;
 }
 
 /* ============================================================
@@ -649,6 +649,13 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
           .filter(ex => ex.period < periodCount)
           .map(ex => ({ ...ex, days: ex.days.filter(d => d < daysPerWeek) }))
           .filter(ex => ex.days.length > 0),
+        subjectConflictExceptions: (prev.subjectConflictExceptions || [])
+          .map(ex => ({
+            ...ex,
+            periods: ex.periods.filter(p => p < periodCount),
+            days: ex.days.filter(d => d < daysPerWeek)
+          }))
+          .filter(ex => ex.periods.length > 0 && ex.days.length > 0),
         fridayTimings: {
           ...prev.fridayTimings,
           breakAfter: clampedFridayBreakAfter,
@@ -726,6 +733,8 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
     if (!onNavigate) return;
     if (issue.kind.toLowerCase() === 'conflict' && issue.period !== undefined && issue.teacher) {
       onNavigate('editor', { period: issue.period, teacher: issue.teacher });
+    } else if (issue.kind.toLowerCase() === 'subjectrepeat' && issue.period !== undefined && issue.className) {
+      onNavigate('editor', { period: issue.period, className: issue.className });
     } else {
       onNavigate('editor');
     }
@@ -932,43 +941,55 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
   };
 
   const errors = validationResults?.filter(x => x.level === 'error') || [];
-  const warns = validationResults?.filter(x => x.level === 'warn') || [];
+  const subjectRepeats = validationResults?.filter(x => x.kind.toLowerCase() === 'subjectrepeat') || [];
+  const warns = validationResults?.filter(x => x.level === 'warn' && x.kind.toLowerCase() !== 'subjectrepeat') || [];
   const infos = validationResults?.filter(x => x.level === 'info') || [];
 
+  const totalWarns = warns.length + subjectRepeats.length;
   const validationSummary = validationResults ? (
     errors.length ? `${errors.length} error(s)` :
-    warns.length ? `${warns.length} warning(s)` :
+    totalWarns ? `${totalWarns} warning(s)` :
     'All clean'
   ) : '';
 
-  const renderIssueList = (list: TimetableIssue[], tone: 'error' | 'warn' | 'info') => {
+  const renderIssueList = (list: TimetableIssue[], tone: 'error' | 'warn' | 'repeat' | 'info') => {
     const textCls =
       tone === 'error'
         ? 'text-[#991B1B] dark:text-[#FCA5A5]'
+        : tone === 'repeat'
+        ? 'text-[#3730A3] dark:text-[#A5B4FC]'
         : tone === 'warn'
         ? 'text-[#92400E] dark:text-[#FBBF24]'
         : 'text-[#1E4D6B] dark:text-[#7DD3FC]';
 
     return (
       <ul className="space-y-1.5 mt-2">
-        {list.map((x, i) => (
-          <li
-            key={i}
-            className="flex items-center justify-between gap-2 text-xs py-2 px-3 rounded-xl bg-white dark:bg-[#1A1C19] border border-[#E2DFD7] dark:border-[#2D302A]"
-          >
-            <span className={`flex-1 leading-relaxed ${textCls}`}>{x.text}</span>
-            {x.kind.toLowerCase() === 'conflict' && x.period !== undefined && x.teacher && onNavigate && (
-              <button
-                type="button"
-                onClick={() => handleJumpToEditor(x)}
-                className="shrink-0 min-h-[36px] inline-flex items-center gap-1 px-3 bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] dark:hover:bg-[#5CA880] text-white dark:text-[#0B1610] rounded-lg text-xs font-semibold cursor-pointer transition-colors"
-              >
-                <span>Fix</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </li>
-        ))}
+        {list.map((x, i) => {
+          const canFixConflict = x.kind.toLowerCase() === 'conflict' && x.period !== undefined && x.teacher && onNavigate;
+          const canFixRepeat = x.kind.toLowerCase() === 'subjectrepeat' && x.period !== undefined && x.className && onNavigate;
+          return (
+            <li
+              key={i}
+              className="flex items-center justify-between gap-2 text-xs py-2 px-3 rounded-xl bg-white dark:bg-[#1A1C19] border border-[#E2DFD7] dark:border-[#2D302A]"
+            >
+              <span className={`flex-1 leading-relaxed ${textCls}`}>{x.text}</span>
+              {(canFixConflict || canFixRepeat) && (
+                <button
+                  type="button"
+                  onClick={() => handleJumpToEditor(x)}
+                  className={`shrink-0 min-h-[36px] inline-flex items-center gap-1 px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                    canFixRepeat
+                      ? 'bg-[#3730A3] hover:bg-[#312E81] dark:bg-[#818CF8] dark:hover:bg-[#A5B4FC] text-white dark:text-[#0F1226]'
+                      : 'bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] dark:hover:bg-[#5CA880] text-white dark:text-[#0B1610]'
+                  }`}
+                >
+                  <span>Fix</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </li>
+          );
+        })}
       </ul>
     );
   };
@@ -996,9 +1017,9 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
 
       {validationOpen && (
         <div className="p-4 border-t border-[#E2DFD7] dark:border-[#2D302A] space-y-4">
-          {errors.length === 0 && warns.length === 0 && infos.length === 0 && (
+          {errors.length === 0 && warns.length === 0 && subjectRepeats.length === 0 && infos.length === 0 && (
             <div className="text-xs text-[#1B4D3E] dark:text-[#6BB68E] font-semibold py-1">
-              Timetable is clean — no conflicts or missing assignments found.
+              Timetable is clean — no conflicts, repeated subjects, or missing assignments found.
             </div>
           )}
 
@@ -1014,9 +1035,18 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
           {warns.length > 0 && (
             <div>
               <div className="text-[11px] font-bold uppercase tracking-wider text-[#92400E] dark:text-[#FBBF24] tabular-nums">
-                Warnings ({warns.length})
+                Teacher Conflicts ({warns.length})
               </div>
               {renderIssueList(warns, 'warn')}
+            </div>
+          )}
+
+          {subjectRepeats.length > 0 && (
+            <div>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[#3730A3] dark:text-[#A5B4FC] tabular-nums">
+                Repeated Subjects ({subjectRepeats.length})
+              </div>
+              {renderIssueList(subjectRepeats, 'repeat')}
             </div>
           )}
 

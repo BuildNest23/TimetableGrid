@@ -45,6 +45,13 @@ export interface ConflictException {
   days: number[];
 }
 
+export interface SubjectConflictException {
+  className: string;
+  subject: string;
+  periods: number[]; // sorted 0-indexed period indices
+  days: number[];    // sorted 0-indexed weekday indices
+}
+
 export interface PeriodTime {
   start: string;
   end: string;
@@ -85,6 +92,7 @@ export interface TimetableData {
   /** Saved Substitute Board per date ("YYYY-MM-DD"): absent list and who covers which period. */
   substituteBoards: Record<string, SubstituteBoard>;
   conflictExceptions: ConflictException[];
+  subjectConflictExceptions: SubjectConflictException[];
   periodTimes: PeriodTime[];
   fridayTimings: FridayTimings;
   schoolTimingsTitle: string;
@@ -152,6 +160,7 @@ export const EMPTY_TIMETABLE_DATA: TimetableData = {
   longLeaves: [],
   substituteBoards: {},
   conflictExceptions: [],
+  subjectConflictExceptions: [],
   periodTimes: [1, 2, 3, 4, 5, 6, 7, 8].map(() => ({ start: "", end: "" })),
   fridayTimings: {
     enabled: false,

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { usePersistentState } from '../hooks/usePersistentState';
-import { useTimetable } from '../context/TimetableContext';
+import { useTimetable, computeClassSubjectRepeats, SubjectConflictItem } from '../context/TimetableContext';
 import { useToast } from '../context/ToastContext';
 import { useBackClose } from '../hooks/useBackClose';
 import { Slot2, ClassItem, DAY_NAMES } from '../types/timetable';
@@ -18,13 +18,14 @@ import {
   Trash2,
   Check,
   AlertTriangle,
+  Copy,
   RotateCcw,
   X,
   Filter
 } from 'lucide-react';
 
 interface TimetableEditorViewProps {
-  initialJump?: { period?: number; teacher?: string };
+  initialJump?: { period?: number; teacher?: string; className?: string };
   onJumpHandled?: () => void;
 }
 
@@ -39,9 +40,12 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
     data,
     updateData,
     computeConflicts,
+    computeSubjectConflicts,
     getTeacherTotalPeriods,
     markConflictIntentional,
-    removeConflictException
+    removeConflictException,
+    markSubjectRepeatIntentional,
+    removeSubjectConflictException
   } = useTimetable();
   const toast = useToast();
 
@@ -71,7 +75,7 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
     options: string[];
     current?: string;
     onSelect: (val: string) => void;
-    getOptionMeta?: (val: string) => { label?: string; tone?: 'free' | 'busy' | 'muted' } | null;
+    getOptionMeta?: (val: string) => { label?: string; tone?: 'free' | 'busy' | 'duplicate' | 'muted' } | null;
   }>({
     isOpen: false,
     title: '',
@@ -101,6 +105,12 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
   const totalConflictCount = useMemo(
     () => conflicts.reduce((sum, map) => sum + Object.keys(map).length, 0),
     [conflicts]
+  );
+
+  const subjectConflicts = useMemo(() => computeSubjectConflicts(), [computeSubjectConflicts]);
+  const totalSubjectConflictCount = useMemo(
+    () => Object.values(subjectConflicts).reduce((sum, map) => sum + Object.keys(map).length, 0),
+    [subjectConflicts]
   );
 
   const safeClassIdx = data.classes.length > 0
@@ -140,15 +150,20 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
   dataClassesRef.current = data.classes;
 
   useEffect(() => {
-    if (!initialJump || initialJump.period === undefined || !initialJump.teacher) return;
+    if (!initialJump || initialJump.period === undefined || (!initialJump.teacher && !initialJump.className)) return;
     const p = initialJump.period;
-    const t = initialJump.teacher;
     const classes = dataClassesRef.current;
-    const ci = classes.findIndex(c => {
-      if (c[4][p] === t) return true;
-      const s2 = c[5] ? c[5][p] : null;
-      return s2 && s2.teacher === t;
-    });
+    let ci = -1;
+    if (initialJump.className) {
+      ci = classes.findIndex(c => c[0] === initialJump.className);
+    } else if (initialJump.teacher) {
+      const t = initialJump.teacher;
+      ci = classes.findIndex(c => {
+        if (c[4][p] === t) return true;
+        const s2 = c[5] ? c[5][p] : null;
+        return s2 && s2.teacher === t;
+      });
+    }
     if (ci >= 0) {
       setSelectedClassIdx(ci);
       setSelectedPeriodIdx(p);
@@ -162,6 +177,73 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
     const pConflicts = conflicts[pi];
     return !!pConflicts && !!pConflicts[teacher];
   }, [conflicts]);
+
+  const formatPeriodList = useCallback((periods: number[]) => {
+    const labels = periods.map(p => `P${data.periods[p] ?? p + 1}`);
+    if (labels.length === 1) return `${labels[0]} (both slots)`;
+    if (labels.length === 2) return `${labels[0]} & ${labels[1]}`;
+    return `${labels.slice(0, -1).join(', ')} & ${labels[labels.length - 1]}`;
+  }, [data.periods]);
+
+  const formatDaySummary = useCallback((days: number[]) => {
+    if (!days.length || days.length >= data.daysPerWeek) return 'all days';
+    return days.map(d => (DAY_NAMES[d] || '').slice(0, 3)).join(', ');
+  }, [data.daysPerWeek]);
+
+  const getSavedCellSubjectRepeats = useCallback((cls: ClassItem, pi: number): Array<{ subject: string; info: SubjectConflictItem }> => {
+    const classMap = subjectConflicts[cls[0]];
+    if (!classMap) return [];
+    const out: Array<{ subject: string; info: SubjectConflictItem }> = [];
+    const seen = new Set<string>();
+    const s1 = (cls[3]?.[pi] || '').trim();
+    if (s1 && classMap[s1] && classMap[s1].periods.includes(pi)) {
+      seen.add(s1);
+      out.push({ subject: s1, info: classMap[s1] });
+    }
+    const s2 = cls[5]?.[pi];
+    const s2Sub = s2 ? (s2.subject || '').trim() : '';
+    if (s2Sub && !seen.has(s2Sub) && classMap[s2Sub] && classMap[s2Sub].periods.includes(pi)) {
+      seen.add(s2Sub);
+      out.push({ subject: s2Sub, info: classMap[s2Sub] });
+    }
+    return out;
+  }, [subjectConflicts]);
+
+  const getDraftSubjectRepeats = useCallback((
+    ci: number,
+    pi: number,
+    subj: string,
+    tea: string,
+    include2nd: boolean,
+    s2: Slot2 | null
+  ): Record<string, SubjectConflictItem> => {
+    const cls = data.classes[ci];
+    if (!cls) return {};
+    const subs = [...cls[3]];
+    const teas = [...cls[4]];
+    const s2s = cls[5] ? [...cls[5]] : data.periods.map(() => null);
+    subs[pi] = subj.trim();
+    teas[pi] = tea.trim();
+
+    let finalSlot2: Slot2 | null = null;
+    if (include2nd && s2 && s2.subject?.trim()) {
+      const mode = s2.mode || 'parallel';
+      let days = (s2.days || []).slice();
+      if (mode === 'rotation' && days.length === 0) days = [data.daysPerWeek - 1];
+      if (mode === 'parallel') days = [];
+      const t2 = mode === 'same' ? tea.trim() : (s2.teacher || '').trim();
+      finalSlot2 = { subject: s2.subject.trim(), teacher: t2, mode, days };
+    }
+    s2s[pi] = finalSlot2;
+
+    const tempClass: ClassItem = [cls[0], cls[1], cls[2], subs, teas, s2s];
+    return computeClassSubjectRepeats(
+      tempClass,
+      data.periods.length,
+      data.daysPerWeek,
+      data.subjectConflictExceptions || []
+    );
+  }, [data.classes, data.periods, data.daysPerWeek, data.subjectConflictExceptions]);
 
   // Check if a teacher is busy in another class at period `pi`
   const getTeacherBusyClass = useCallback((pi: number, teacher: string, excludeCi: number): string | null => {
@@ -208,6 +290,51 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
       }
     });
   }, [data.teachers, getTeacherBusyClass, getTeacherTotalPeriods]);
+
+  // Open subject picker showing soft indigo hints for subjects already scheduled in this class
+  const openSmartSubjectPicker = useCallback((
+    title: string,
+    ci: number,
+    pi: number,
+    currentVal: string | undefined,
+    onSelect: (subject: string) => void
+  ) => {
+    const cls = data.classes[ci];
+    const usedPeriodsBySubject: Record<string, number[]> = {};
+    if (cls) {
+      for (let p = 0; p < data.periods.length; p++) {
+        if (p === pi) continue;
+        const s1 = (cls[3]?.[p] || '').trim();
+        if (s1) {
+          if (!usedPeriodsBySubject[s1]) usedPeriodsBySubject[s1] = [];
+          if (!usedPeriodsBySubject[s1].includes(p)) usedPeriodsBySubject[s1].push(p);
+        }
+        const s2Sub = (cls[5]?.[p]?.subject || '').trim();
+        if (s2Sub) {
+          if (!usedPeriodsBySubject[s2Sub]) usedPeriodsBySubject[s2Sub] = [];
+          if (!usedPeriodsBySubject[s2Sub].includes(p)) usedPeriodsBySubject[s2Sub].push(p);
+        }
+      }
+    }
+
+    setPickerConfig({
+      isOpen: true,
+      title,
+      options: data.subjects,
+      current: currentVal,
+      onSelect,
+      getOptionMeta: (subj) => {
+        const periods = usedPeriodsBySubject[subj];
+        if (periods && periods.length > 0) {
+          return {
+            label: `In ${periods.map(p => `P${data.periods[p] ?? p + 1}`).join(', ')}`,
+            tone: 'duplicate'
+          };
+        }
+        return null;
+      }
+    });
+  }, [data.classes, data.periods, data.subjects]);
 
   const commitSlotSave = useCallback((
     targetCi: number,
@@ -275,6 +402,31 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
       return { ...prev, classes: nextClasses };
     });
   }, [updateData]);
+
+  const fastDraftSubjectRepeats = useMemo(() => {
+    if (!data.classes.length) return {};
+    return getDraftSubjectRepeats(safeClassIdx, selectedPeriodIdx, subjectDraft, teacherDraft, show2ndSlot, slot2Draft);
+  }, [data.classes.length, getDraftSubjectRepeats, safeClassIdx, selectedPeriodIdx, subjectDraft, teacherDraft, show2ndSlot, slot2Draft]);
+
+  const quickDraftSubjectRepeats = useMemo(() => {
+    if (!quickCell || !data.classes.length) return {};
+    return getDraftSubjectRepeats(quickCell.ci, quickCell.pi, qSubject, qTeacher, qShow2nd, qSlot2);
+  }, [quickCell, data.classes.length, getDraftSubjectRepeats, qSubject, qTeacher, qShow2nd, qSlot2]);
+
+  const visibleGridClasses = useMemo(() => {
+    const rows = data.classes.map((cls, ci) => ({ cls, ci }));
+    if (!showConflictsOnly) return rows;
+    return rows.filter(({ cls }) =>
+      data.periods.some((_, pi) => {
+        const t1 = cls[4][pi];
+        const s2 = cls[5]?.[pi];
+        const hasTeacherConf =
+          hasConflict(pi, t1) || (s2 && s2.mode !== 'same' && s2.teacher ? hasConflict(pi, s2.teacher) : false);
+        if (hasTeacherConf) return true;
+        return getSavedCellSubjectRepeats(cls, pi).length > 0;
+      })
+    );
+  }, [data.classes, data.periods, showConflictsOnly, hasConflict, getSavedCellSubjectRepeats]);
 
   if (!data.classes.length) {
     return (
@@ -349,7 +501,8 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
             prev.periods.map(() => ''),
             prev.periods.map(() => null)
           ] as ClassItem),
-          conflictExceptions: []
+          conflictExceptions: [],
+          subjectConflictExceptions: []
         }));
         setSubjectDraft('');
         setTeacherDraft('');
@@ -365,35 +518,60 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
   const slot2TeacherCheck = show2ndSlot && slot2Draft?.mode !== 'same' ? (slot2Draft?.teacher || '') : '';
   const slot2Conflict = hasConflict(selectedPeriodIdx, slot2TeacherCheck);
 
+  const trimmedSubj1 = subjectDraft.trim();
+  const slot1SubjectConflict =
+    trimmedSubj1 && fastDraftSubjectRepeats[trimmedSubj1]?.periods.includes(selectedPeriodIdx)
+      ? fastDraftSubjectRepeats[trimmedSubj1]
+      : null;
+  const trimmedSubj2 = show2ndSlot ? (slot2Draft?.subject || '').trim() : '';
+  const slot2SubjectConflict =
+    trimmedSubj2 &&
+    trimmedSubj2 !== trimmedSubj1 &&
+    fastDraftSubjectRepeats[trimmedSubj2]?.periods.includes(selectedPeriodIdx)
+      ? fastDraftSubjectRepeats[trimmedSubj2]
+      : null;
+  const slot2SubjectHighlighted = Boolean(
+    trimmedSubj2 && fastDraftSubjectRepeats[trimmedSubj2]?.periods.includes(selectedPeriodIdx)
+  );
+
   const quickClass = quickCell ? data.classes[quickCell.ci] : null;
   const qConflict1 = quickCell ? hasConflict(quickCell.pi, qTeacher) : false;
   const qTeacher2 = qShow2nd && qSlot2?.mode !== 'same' ? (qSlot2?.teacher || '') : '';
   const qConflict2 = quickCell ? hasConflict(quickCell.pi, qTeacher2) : false;
 
-  const visibleGridClasses = useMemo(() => {
-    const rows = data.classes.map((cls, ci) => ({ cls, ci }));
-    if (!showConflictsOnly) return rows;
-    return rows.filter(({ cls }) =>
-      data.periods.some((_, pi) => {
-        const t1 = cls[4][pi];
-        const s2 = cls[5]?.[pi];
-        return hasConflict(pi, t1) || (s2 && s2.mode !== 'same' && s2.teacher ? hasConflict(pi, s2.teacher) : false);
-      })
-    );
-  }, [data.classes, data.periods, showConflictsOnly, hasConflict]);
+  const qSubj1Trim = qSubject.trim();
+  const qSubjectConflict1 =
+    quickCell && qSubj1Trim && quickDraftSubjectRepeats[qSubj1Trim]?.periods.includes(quickCell.pi)
+      ? quickDraftSubjectRepeats[qSubj1Trim]
+      : null;
+  const qSubj2Trim = qShow2nd ? (qSlot2?.subject || '').trim() : '';
+  const qSubjectConflict2 =
+    quickCell &&
+    qSubj2Trim &&
+    qSubj2Trim !== qSubj1Trim &&
+    quickDraftSubjectRepeats[qSubj2Trim]?.periods.includes(quickCell.pi)
+      ? quickDraftSubjectRepeats[qSubj2Trim]
+      : null;
+  const qSubject2Highlighted = Boolean(
+    quickCell && qSubj2Trim && quickDraftSubjectRepeats[qSubj2Trim]?.periods.includes(quickCell.pi)
+  );
+
+  const totalExceptionsCount =
+    (data.conflictExceptions || []).length + (data.subjectConflictExceptions || []).length;
+  const totalIssuesCount = totalConflictCount + totalSubjectConflictCount;
 
   return (
     <div className="space-y-4">
-      {/* Deliberate overlaps notice (unboxed hairline strip) */}
-      {(data.conflictExceptions || []).length > 0 && (
+      {/* Allowed Exceptions strip (deliberate teacher overlaps + intentional subject repeats) */}
+      {totalExceptionsCount > 0 && (
         <div className="bg-white dark:bg-[#1A1C19] border border-[#E2DFD7] dark:border-[#2D302A] rounded-2xl px-4 py-3">
           <div className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#5C5B55] dark:text-[#A6A59D] mb-2">
-            Deliberate Overlaps · <span className="tabular-nums">{data.conflictExceptions.length}</span>
+            Allowed Exceptions · <span className="tabular-nums">{totalExceptionsCount}</span>
           </div>
           <div className="flex flex-wrap gap-2">
-            {data.conflictExceptions.map((ex, ei) => (
+            {(data.conflictExceptions || []).map((ex, ei) => (
               <div
-                key={ei}
+                key={`t-${ei}`}
                 className="inline-flex items-center gap-2 pl-3 pr-1 py-1 bg-[#F6F5F1] dark:bg-[#222520] border border-[#E2DFD7] dark:border-[#2D302A] rounded-xl text-xs text-[#1C1D1A] dark:text-[#ECEBE6]"
               >
                 <span className="tabular-nums">
@@ -404,6 +582,27 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                   onClick={() => removeConflictException(ei)}
                   aria-label="Remove deliberate overlap"
                   className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-[#7C7A72] hover:text-[#991B1B] dark:hover:text-[#F87171]"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+            {(data.subjectConflictExceptions || []).map((ex, ei) => (
+              <div
+                key={`s-${ei}`}
+                className="inline-flex items-center gap-2 pl-3 pr-1 py-1 bg-[#EEF2FF] dark:bg-[#1B2038] border border-[#C7D2FE] dark:border-[#373F6B] rounded-xl text-xs text-[#3730A3] dark:text-[#A5B4FC]"
+              >
+                <span className="tabular-nums">
+                  {ex.className} · <strong>{ex.subject}</strong> ({formatPeriodList(ex.periods)})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    removeSubjectConflictException(ei);
+                    toast.info('Removed subject repeat exception');
+                  }}
+                  aria-label="Remove allowed subject repeat"
+                  className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-[#4F46E5] dark:text-[#818CF8] hover:text-[#991B1B] dark:hover:text-[#F87171]"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -444,14 +643,28 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
         </div>
 
         {/* Summary metadata (unboxed tabular text) */}
-        <div className="text-xs text-[#5C5B55] dark:text-[#A6A59D] tabular-nums flex items-center gap-2">
+        <div className="text-xs text-[#5C5B55] dark:text-[#A6A59D] tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
           <span>{data.classes.length} classes</span>
           <span>·</span>
           <span>{data.periods.length} periods</span>
           <span>·</span>
-          <span className={totalConflictCount > 0 ? 'font-bold text-[#991B1B] dark:text-[#F87171]' : 'text-[#1B4D3E] dark:text-[#6BB68E] font-semibold'}>
-            {totalConflictCount > 0 ? `${totalConflictCount} conflict${totalConflictCount > 1 ? 's' : ''}` : 'No conflicts'}
-          </span>
+          {totalIssuesCount === 0 ? (
+            <span className="text-[#1B4D3E] dark:text-[#6BB68E] font-semibold">No conflicts</span>
+          ) : (
+            <>
+              {totalConflictCount > 0 && (
+                <span className="font-bold text-[#991B1B] dark:text-[#F87171]">
+                  {totalConflictCount} conflict{totalConflictCount > 1 ? 's' : ''}
+                </span>
+              )}
+              {totalConflictCount > 0 && totalSubjectConflictCount > 0 && <span>·</span>}
+              {totalSubjectConflictCount > 0 && (
+                <span className="font-bold text-[#3730A3] dark:text-[#A5B4FC]">
+                  {totalSubjectConflictCount} repeated subject{totalSubjectConflictCount > 1 ? 's' : ''}
+                </span>
+              )}
+            </>
+          )}
         </div>
       </div>
 
@@ -554,6 +767,7 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                   const tea = currentClass[4][pi];
                   const s2 = currentClass[5]?.[pi];
                   const conflict = hasConflict(pi, tea) || (s2 && s2.mode !== 'same' && s2.teacher ? hasConflict(pi, s2.teacher) : false);
+                  const subjectRepeat = getSavedCellSubjectRepeats(currentClass, pi).length > 0;
                   const active = selectedPeriodIdx === pi;
                   const filled = Boolean(sub || tea);
 
@@ -567,14 +781,16 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                           ? 'bg-[#1B4D3E] dark:bg-[#4E9670] text-white dark:text-[#0B1610] border-transparent'
                           : conflict
                             ? 'bg-[#FDF2F2] dark:bg-[#2A1818] text-[#991B1B] dark:text-[#FCA5A5] border-[#FECACA] dark:border-[#5C2323]'
-                            : filled
-                              ? 'bg-[#E6F0EC] dark:bg-[#192C23] text-[#1B4D3E] dark:text-[#6BB68E] border-[#C6DDD3] dark:border-[#264234]'
-                              : 'bg-[#F6F5F1] dark:bg-[#222520] text-[#7C7A72] dark:text-[#82817A] border-[#E2DFD7] dark:border-[#2D302A]'
+                            : subjectRepeat
+                              ? 'bg-[#EEF2FF] dark:bg-[#1B2038] text-[#3730A3] dark:text-[#A5B4FC] border-[#C7D2FE] dark:border-[#373F6B]'
+                              : filled
+                                ? 'bg-[#E6F0EC] dark:bg-[#192C23] text-[#1B4D3E] dark:text-[#6BB68E] border-[#C6DDD3] dark:border-[#264234]'
+                                : 'bg-[#F6F5F1] dark:bg-[#222520] text-[#7C7A72] dark:text-[#82817A] border-[#E2DFD7] dark:border-[#2D302A]'
                       }`}
                     >
                       <span>P{p}</span>
                       <span className="text-[10px] font-normal leading-none mt-0.5">
-                        {conflict ? '!' : filled ? '✓' : '—'}
+                        {conflict ? '!' : subjectRepeat ? '×2' : filled ? '✓' : '—'}
                       </span>
                     </button>
                   );
@@ -590,18 +806,21 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                   <button
                     type="button"
                     onClick={() =>
-                      setPickerConfig({
-                        isOpen: true,
-                        title: 'Choose Subject',
-                        options: data.subjects,
-                        current: subjectDraft,
-                        onSelect: (v) => setSubjectDraft(v),
-                        getOptionMeta: undefined
-                      })
+                      openSmartSubjectPicker(
+                        `Choose Subject · ${currentClass[0]}`,
+                        safeClassIdx,
+                        selectedPeriodIdx,
+                        subjectDraft,
+                        (v) => setSubjectDraft(v)
+                      )
                     }
-                    className="w-full min-h-[48px] px-3.5 bg-[#F6F5F1] dark:bg-[#111210] border border-[#E2DFD7] dark:border-[#2D302A] hover:border-[#1B4D3E] dark:hover:border-[#4E9670] rounded-xl text-sm text-left flex items-center justify-between gap-2 transition-colors"
+                    className={`w-full min-h-[48px] px-3.5 border rounded-xl text-sm text-left flex items-center justify-between gap-2 transition-colors ${
+                      slot1SubjectConflict
+                        ? 'bg-[#EEF2FF] dark:bg-[#1B2038] border-[#6366F1] dark:border-[#818CF8] text-[#3730A3] dark:text-[#A5B4FC]'
+                        : 'bg-[#F6F5F1] dark:bg-[#111210] border-[#E2DFD7] dark:border-[#2D302A] hover:border-[#1B4D3E] dark:hover:border-[#4E9670]'
+                    }`}
                   >
-                    <span className={subjectDraft ? 'font-semibold text-[#1C1D1A] dark:text-[#ECEBE6] truncate' : 'text-[#7C7A72]'}>
+                    <span className={subjectDraft ? 'font-semibold truncate' : 'text-[#7C7A72]'}>
                       {subjectDraft || 'Choose subject'}
                     </span>
                     <ChevronDown className="w-4 h-4 text-[#7C7A72] shrink-0" />
@@ -680,6 +899,59 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                     className="min-h-[36px] px-3 bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] text-white dark:text-[#0B1610] rounded-lg font-semibold shrink-0 transition-colors"
                   >
                     Allow Overlap
+                  </button>
+                </div>
+              )}
+
+              {/* Duplicate Subject Alerts (Soft Blue / Indigo) */}
+              {slot1SubjectConflict && trimmedSubj1 && (
+                <div className="p-3 bg-[#EEF2FF] dark:bg-[#1B2038] border border-[#C7D2FE] dark:border-[#373F6B] rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs text-[#3730A3] dark:text-[#A5B4FC]">
+                  <span className="font-medium flex items-center gap-2">
+                    <Copy className="w-4 h-4 shrink-0" />
+                    <span className="tabular-nums">
+                      <strong>{trimmedSubj1}</strong> is repeated in {currentClass[0]} ({formatPeriodList(slot1SubjectConflict.periods)} · {formatDaySummary(slot1SubjectConflict.days)}).
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      markSubjectRepeatIntentional(
+                        currentClass[0],
+                        trimmedSubj1,
+                        slot1SubjectConflict.periods,
+                        slot1SubjectConflict.days
+                      );
+                      toast.info('Allowed repeated subject for this class');
+                    }}
+                    className="min-h-[40px] px-3 bg-[#3730A3] hover:bg-[#312E81] dark:bg-[#818CF8] dark:hover:bg-[#A5B4FC] text-white dark:text-[#0F1226] rounded-lg font-semibold shrink-0 transition-colors"
+                  >
+                    Allow Repeat
+                  </button>
+                </div>
+              )}
+
+              {slot2SubjectConflict && trimmedSubj2 && (
+                <div className="p-3 bg-[#EEF2FF] dark:bg-[#1B2038] border border-[#C7D2FE] dark:border-[#373F6B] rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs text-[#3730A3] dark:text-[#A5B4FC]">
+                  <span className="font-medium flex items-center gap-2">
+                    <Copy className="w-4 h-4 shrink-0" />
+                    <span className="tabular-nums">
+                      2nd subject <strong>{trimmedSubj2}</strong> is repeated in {currentClass[0]} ({formatPeriodList(slot2SubjectConflict.periods)} · {formatDaySummary(slot2SubjectConflict.days)}).
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      markSubjectRepeatIntentional(
+                        currentClass[0],
+                        trimmedSubj2,
+                        slot2SubjectConflict.periods,
+                        slot2SubjectConflict.days
+                      );
+                      toast.info('Allowed repeated 2nd subject for this class');
+                    }}
+                    className="min-h-[40px] px-3 bg-[#3730A3] hover:bg-[#312E81] dark:bg-[#818CF8] dark:hover:bg-[#A5B4FC] text-white dark:text-[#0F1226] rounded-lg font-semibold shrink-0 transition-colors"
+                  >
+                    Allow Repeat
                   </button>
                 </div>
               )}
@@ -767,24 +1039,27 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                         <button
                           type="button"
                           onClick={() =>
-                            setPickerConfig({
-                              isOpen: true,
-                              title: 'Select 2nd Subject',
-                              options: data.subjects,
-                              current: slot2Draft?.subject,
-                              getOptionMeta: undefined,
-                              onSelect: (v) =>
+                            openSmartSubjectPicker(
+                              `Select 2nd Subject · ${currentClass[0]}`,
+                              safeClassIdx,
+                              selectedPeriodIdx,
+                              slot2Draft?.subject,
+                              (v) =>
                                 setSlot2Draft(prev => ({
                                   subject: v,
                                   teacher: prev?.teacher || '',
                                   mode: prev?.mode || 'parallel',
                                   days: prev?.days || []
                                 }))
-                            })
+                            )
                           }
-                          className="w-full min-h-[48px] px-3.5 bg-[#F6F5F1] dark:bg-[#111210] border border-[#E2DFD7] dark:border-[#2D302A] rounded-xl text-sm text-left flex items-center justify-between gap-2"
+                          className={`w-full min-h-[48px] px-3.5 border rounded-xl text-sm text-left flex items-center justify-between gap-2 transition-colors ${
+                            slot2SubjectHighlighted
+                              ? 'bg-[#EEF2FF] dark:bg-[#1B2038] border-[#6366F1] dark:border-[#818CF8] text-[#3730A3] dark:text-[#A5B4FC]'
+                              : 'bg-[#F6F5F1] dark:bg-[#111210] border-[#E2DFD7] dark:border-[#2D302A]'
+                          }`}
                         >
-                          <span className={slot2Draft?.subject ? 'font-semibold text-[#1C1D1A] dark:text-[#ECEBE6] truncate' : 'text-[#7C7A72]'}>
+                          <span className={slot2Draft?.subject ? 'font-semibold truncate' : 'text-[#7C7A72]'}>
                             {slot2Draft?.subject || 'Choose 2nd subject'}
                           </span>
                           <ChevronDown className="w-4 h-4 text-[#7C7A72] shrink-0" />
@@ -915,6 +1190,8 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                   const tea = currentClass[4][pi];
                   const s2 = currentClass[5]?.[pi] || null;
                   const isConflict = hasConflict(pi, tea) || (s2 && s2.mode !== 'same' && s2.teacher ? hasConflict(pi, s2.teacher) : false);
+                  const cellRepeats = getSavedCellSubjectRepeats(currentClass, pi);
+                  const isSubjectRepeat = cellRepeats.length > 0;
                   const isSelected = selectedPeriodIdx === pi;
 
                   return (
@@ -926,7 +1203,9 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                           ? 'bg-[#E6F0EC]/70 dark:bg-[#192C23]/80'
                           : isConflict
                             ? 'bg-[#FDF2F2]/70 dark:bg-[#2A1818]/60'
-                            : 'hover:bg-[#F6F5F1] dark:hover:bg-[#222520]/60'
+                            : isSubjectRepeat
+                              ? 'bg-[#EEF2FF]/75 dark:bg-[#1B2038]/70'
+                              : 'hover:bg-[#F6F5F1] dark:hover:bg-[#222520]/60'
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
@@ -936,7 +1215,9 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                               ? 'bg-[#1B4D3E] dark:bg-[#4E9670] text-white dark:text-[#0B1610]'
                               : isConflict
                                 ? 'bg-[#991B1B] text-white'
-                                : 'bg-[#F6F5F1] dark:bg-[#222520] text-[#5C5B55] dark:text-[#A6A59D]'
+                                : isSubjectRepeat
+                                  ? 'bg-[#3730A3] dark:bg-[#818CF8] text-white dark:text-[#0F1226]'
+                                  : 'bg-[#F6F5F1] dark:bg-[#222520] text-[#5C5B55] dark:text-[#A6A59D]'
                           }`}
                         >
                           P{p}
@@ -973,6 +1254,14 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                                   Conflict · double-booked
                                 </div>
                               )}
+                              {isSubjectRepeat && cellRepeats.map(rep => (
+                                <div
+                                  key={rep.subject}
+                                  className="text-[11px] font-bold text-[#3730A3] dark:text-[#A5B4FC] mt-0.5 tabular-nums"
+                                >
+                                  Repeated {rep.subject} · {formatPeriodList(rep.info.periods)}
+                                </div>
+                              ))}
                             </>
                           ) : (
                             <span className="text-xs text-[#7C7A72] dark:text-[#82817A]">Unassigned</span>
@@ -1050,18 +1339,28 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                 </button>
               )}
 
-              {totalConflictCount > 0 && (
+              {totalIssuesCount > 0 && (
                 <button
                   type="button"
                   onClick={() => setShowConflictsOnly(v => !v)}
                   className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors tabular-nums ${
                     showConflictsOnly
-                      ? 'bg-[#991B1B] text-white border-transparent'
-                      : 'bg-[#FDF2F2] dark:bg-[#2A1818] border-[#FECACA] dark:border-[#5C2323] text-[#991B1B] dark:text-[#FCA5A5]'
+                      ? totalConflictCount > 0
+                        ? 'bg-[#991B1B] text-white border-transparent'
+                        : 'bg-[#3730A3] dark:bg-[#818CF8] text-white dark:text-[#0F1226] border-transparent'
+                      : totalConflictCount > 0
+                        ? 'bg-[#FDF2F2] dark:bg-[#2A1818] border-[#FECACA] dark:border-[#5C2323] text-[#991B1B] dark:text-[#FCA5A5]'
+                        : 'bg-[#EEF2FF] dark:bg-[#1B2038] border-[#C7D2FE] dark:border-[#373F6B] text-[#3730A3] dark:text-[#A5B4FC]'
                   }`}
                 >
-                  <AlertTriangle className="w-3.5 h-3.5" />
-                  <span>Conflicts only ({totalConflictCount})</span>
+                  {totalConflictCount > 0 ? <AlertTriangle className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>
+                    {totalConflictCount > 0 && totalSubjectConflictCount > 0
+                      ? `Issues only (${totalIssuesCount})`
+                      : totalConflictCount > 0
+                        ? `Conflicts only (${totalConflictCount})`
+                        : `Repeats only (${totalSubjectConflictCount})`}
+                  </span>
                 </button>
               )}
             </div>
@@ -1115,6 +1414,7 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                         const isConflict =
                           hasConflict(pi, tea) ||
                           (s2 && s2.mode !== 'same' && s2.teacher ? hasConflict(pi, s2.teacher) : false);
+                        const isSubjectRepeat = getSavedCellSubjectRepeats(cls, pi).length > 0;
                         const matchesHighlight = highlightTeacher
                           ? tea === highlightTeacher || (s2?.teacher === highlightTeacher)
                           : false;
@@ -1134,11 +1434,13 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                                 ? 'bg-[#E6F0EC] dark:bg-[#192C23] ring-2 ring-inset ring-[#1B4D3E] dark:ring-[#4E9670]'
                                 : isConflict
                                   ? 'bg-[#FDF2F2] dark:bg-[#2A1818] text-[#991B1B] dark:text-[#FCA5A5]'
-                                  : matchesHighlight
-                                    ? 'bg-[#E6F0EC] dark:bg-[#192C23]'
-                                    : sub || tea
-                                      ? 'hover:bg-[#F6F5F1] dark:hover:bg-[#222520]'
-                                      : 'bg-[#FAF9F6] dark:bg-[#151714] hover:bg-[#EFECE5] dark:hover:bg-[#222520]'
+                                  : isSubjectRepeat
+                                    ? 'bg-[#EEF2FF] dark:bg-[#1B2038]'
+                                    : matchesHighlight
+                                      ? 'bg-[#E6F0EC] dark:bg-[#192C23]'
+                                      : sub || tea
+                                        ? 'hover:bg-[#F6F5F1] dark:hover:bg-[#222520]'
+                                        : 'bg-[#FAF9F6] dark:bg-[#151714] hover:bg-[#EFECE5] dark:hover:bg-[#222520]'
                             } ${isDimmed ? 'opacity-35' : ''}`}
                           >
                             {sub || tea ? (
@@ -1171,9 +1473,17 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                                     )}
                                   </>
                                 )}
-                                {isConflict && (
-                                  <div className="text-[10px] font-bold uppercase tracking-wider text-[#991B1B] dark:text-[#F87171]">
-                                    Conflict
+                                {(isConflict || isSubjectRepeat) && (
+                                  <div className="flex items-center justify-center gap-1.5 text-[10px] font-bold uppercase tracking-wider">
+                                    {isConflict && (
+                                      <span className="text-[#991B1B] dark:text-[#F87171]">Conflict</span>
+                                    )}
+                                    {isConflict && isSubjectRepeat && (
+                                      <span className="text-[#7C7A72]">·</span>
+                                    )}
+                                    {isSubjectRepeat && (
+                                      <span className="text-[#3730A3] dark:text-[#A5B4FC]">Repeat</span>
+                                    )}
                                   </div>
                                 )}
                               </div>
@@ -1280,18 +1590,21 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                   <button
                     type="button"
                     onClick={() =>
-                      setPickerConfig({
-                        isOpen: true,
-                        title: 'Choose Subject',
-                        options: data.subjects,
-                        current: qSubject,
-                        getOptionMeta: undefined,
-                        onSelect: (v) => setQSubject(v)
-                      })
+                      openSmartSubjectPicker(
+                        `Choose Subject · ${quickClass[0]}`,
+                        quickCell.ci,
+                        quickCell.pi,
+                        qSubject,
+                        (v) => setQSubject(v)
+                      )
                     }
-                    className="w-full min-h-[48px] px-3.5 bg-[#F6F5F1] dark:bg-[#111210] border border-[#E2DFD7] dark:border-[#2D302A] rounded-xl text-sm text-left flex items-center justify-between"
+                    className={`w-full min-h-[48px] px-3.5 border rounded-xl text-sm text-left flex items-center justify-between transition-colors ${
+                      qSubjectConflict1
+                        ? 'bg-[#EEF2FF] dark:bg-[#1B2038] border-[#6366F1] dark:border-[#818CF8] text-[#3730A3] dark:text-[#A5B4FC]'
+                        : 'bg-[#F6F5F1] dark:bg-[#111210] border-[#E2DFD7] dark:border-[#2D302A]'
+                    }`}
                   >
-                    <span className={qSubject ? 'font-semibold text-[#1C1D1A] dark:text-[#ECEBE6]' : 'text-[#7C7A72]'}>
+                    <span className={qSubject ? 'font-semibold truncate' : 'text-[#7C7A72]'}>
                       {qSubject || 'Choose subject'}
                     </span>
                     <ChevronDown className="w-4 h-4 text-[#7C7A72]" />
@@ -1330,22 +1643,90 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                   <div className="p-3 bg-[#FDF2F2] dark:bg-[#2A1818] border border-[#FECACA] dark:border-[#5C2323] rounded-xl text-xs text-[#991B1B] dark:text-[#FCA5A5] space-y-2">
                     <div className="flex items-center gap-2 font-semibold">
                       <AlertTriangle className="w-4 h-4 shrink-0" />
-                      <span>Conflict detected in Period {data.periods[quickCell.pi]}</span>
+                      <span>Teacher conflict in Period {data.periods[quickCell.pi]}</span>
                     </div>
-                    {qConflict1 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const cnames = conflicts[quickCell.pi][qTeacher]?.classes || [];
-                          const cdays = conflicts[quickCell.pi][qTeacher]?.days || [];
-                          markConflictIntentional(quickCell.pi, qTeacher, cnames, cdays);
-                          toast.info('Marked overlap as intentional');
-                        }}
-                        className="min-h-[36px] px-3 bg-[#1B4D3E] text-white rounded-lg font-semibold"
-                      >
-                        Allow overlap for {qTeacher}
-                      </button>
-                    )}
+                    <div className="flex flex-wrap gap-2">
+                      {qConflict1 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const cnames = conflicts[quickCell.pi][qTeacher]?.classes || [];
+                            const cdays = conflicts[quickCell.pi][qTeacher]?.days || [];
+                            markConflictIntentional(quickCell.pi, qTeacher, cnames, cdays);
+                            toast.info('Marked overlap as intentional');
+                          }}
+                          className="min-h-[40px] px-3 bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] text-white dark:text-[#0B1610] rounded-lg font-semibold"
+                        >
+                          Allow overlap · {qTeacher}
+                        </button>
+                      )}
+                      {qConflict2 && qTeacher2 && qTeacher2 !== qTeacher && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const cnames = conflicts[quickCell.pi][qTeacher2]?.classes || [];
+                            const cdays = conflicts[quickCell.pi][qTeacher2]?.days || [];
+                            markConflictIntentional(quickCell.pi, qTeacher2, cnames, cdays);
+                            toast.info('Marked 2nd-slot overlap as intentional');
+                          }}
+                          className="min-h-[40px] px-3 bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] text-white dark:text-[#0B1610] rounded-lg font-semibold"
+                        >
+                          Allow overlap · {qTeacher2}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {qSubjectConflict1 && qSubj1Trim && (
+                  <div className="p-3 bg-[#EEF2FF] dark:bg-[#1B2038] border border-[#C7D2FE] dark:border-[#373F6B] rounded-xl text-xs text-[#3730A3] dark:text-[#A5B4FC] space-y-2">
+                    <div className="flex items-center gap-2 font-medium">
+                      <Copy className="w-4 h-4 shrink-0" />
+                      <span className="tabular-nums">
+                        <strong>{qSubj1Trim}</strong> is repeated in {quickClass[0]} ({formatPeriodList(qSubjectConflict1.periods)} · {formatDaySummary(qSubjectConflict1.days)}).
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        markSubjectRepeatIntentional(
+                          quickClass[0],
+                          qSubj1Trim,
+                          qSubjectConflict1.periods,
+                          qSubjectConflict1.days
+                        );
+                        toast.info('Allowed repeated subject for this class');
+                      }}
+                      className="min-h-[40px] px-3 bg-[#3730A3] hover:bg-[#312E81] dark:bg-[#818CF8] dark:hover:bg-[#A5B4FC] text-white dark:text-[#0F1226] rounded-lg font-semibold"
+                    >
+                      Allow Repeat
+                    </button>
+                  </div>
+                )}
+
+                {qSubjectConflict2 && qSubj2Trim && (
+                  <div className="p-3 bg-[#EEF2FF] dark:bg-[#1B2038] border border-[#C7D2FE] dark:border-[#373F6B] rounded-xl text-xs text-[#3730A3] dark:text-[#A5B4FC] space-y-2">
+                    <div className="flex items-center gap-2 font-medium">
+                      <Copy className="w-4 h-4 shrink-0" />
+                      <span className="tabular-nums">
+                        2nd subject <strong>{qSubj2Trim}</strong> is repeated in {quickClass[0]} ({formatPeriodList(qSubjectConflict2.periods)} · {formatDaySummary(qSubjectConflict2.days)}).
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        markSubjectRepeatIntentional(
+                          quickClass[0],
+                          qSubj2Trim,
+                          qSubjectConflict2.periods,
+                          qSubjectConflict2.days
+                        );
+                        toast.info('Allowed repeated 2nd subject for this class');
+                      }}
+                      className="min-h-[40px] px-3 bg-[#3730A3] hover:bg-[#312E81] dark:bg-[#818CF8] dark:hover:bg-[#A5B4FC] text-white dark:text-[#0F1226] rounded-lg font-semibold"
+                    >
+                      Allow Repeat
+                    </button>
                   </div>
                 )}
 
@@ -1405,24 +1786,27 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
                       <button
                         type="button"
                         onClick={() =>
-                          setPickerConfig({
-                            isOpen: true,
-                            title: 'Choose 2nd Subject',
-                            options: data.subjects,
-                            current: qSlot2?.subject,
-                            getOptionMeta: undefined,
-                            onSelect: (v) =>
+                          openSmartSubjectPicker(
+                            `Choose 2nd Subject · ${quickClass[0]}`,
+                            quickCell.ci,
+                            quickCell.pi,
+                            qSlot2?.subject,
+                            (v) =>
                               setQSlot2(prev => ({
                                 subject: v,
                                 teacher: prev?.teacher || '',
                                 mode: prev?.mode || 'parallel',
                                 days: prev?.days || []
                               }))
-                          })
+                          )
                         }
-                        className="w-full min-h-[44px] px-3.5 bg-[#F6F5F1] dark:bg-[#111210] border border-[#E2DFD7] dark:border-[#2D302A] rounded-xl text-sm text-left flex items-center justify-between"
+                        className={`w-full min-h-[44px] px-3.5 border rounded-xl text-sm text-left flex items-center justify-between transition-colors ${
+                          qSubject2Highlighted
+                            ? 'bg-[#EEF2FF] dark:bg-[#1B2038] border-[#6366F1] dark:border-[#818CF8] text-[#3730A3] dark:text-[#A5B4FC]'
+                            : 'bg-[#F6F5F1] dark:bg-[#111210] border-[#E2DFD7] dark:border-[#2D302A]'
+                        }`}
                       >
-                        <span className={qSlot2?.subject ? 'font-semibold text-[#1C1D1A] dark:text-[#ECEBE6]' : 'text-[#7C7A72]'}>
+                        <span className={qSlot2?.subject ? 'font-semibold truncate' : 'text-[#7C7A72]'}>
                           {qSlot2?.subject || 'Choose 2nd subject'}
                         </span>
                         <ChevronDown className="w-4 h-4 text-[#7C7A72]" />

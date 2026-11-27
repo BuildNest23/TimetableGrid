@@ -328,6 +328,13 @@ export function describeChange(
       rows.push({ label: 'Marked as intentional', before: `${b.length}`, after: `${a.length}` });
       return;
     }
+    if (k === 'subjectConflictExceptions') {
+      groups.add('CONFLICTS');
+      const b = (part.b as unknown[]) || [];
+      const a = (part.a as unknown[]) || [];
+      rows.push({ label: 'Allowed subject repeats', before: `${b.length}`, after: `${a.length}` });
+      return;
+    }
     groups.add(LEAVE_KEYS.has(k) ? 'LEAVES' : MASTER_KEYS.has(k) ? 'MASTER LISTS' : 'SETTINGS');
     if (k === 'schoolLogo') {
       rows.push({ label: 'School logo', before: part.b ? 'logo' : '(none)', after: part.a ? 'logo' : '(none)' });

@@ -11,8 +11,8 @@ interface MaterialBottomSheetProps {
   currentValue?: string;
   onSelect: (value: string) => void;
   placeholder?: string;
-  /** Optional helper text shown on the right of each option (e.g., Free / workload) */
-  getOptionMeta?: (value: string) => { label?: string; tone?: 'free' | 'busy' | 'muted' } | null;
+  /** Optional helper text shown on the right of each option (e.g., Free / workload / already scheduled) */
+  getOptionMeta?: (value: string) => { label?: string; tone?: 'free' | 'busy' | 'duplicate' | 'muted' } | null;
 }
 
 export const MaterialBottomSheet: React.FC<MaterialBottomSheetProps> = ({
@@ -122,9 +122,11 @@ export const MaterialBottomSheet: React.FC<MaterialBottomSheetProps> = ({
                             ? 'text-white/85 dark:text-[#0B1610]/80'
                             : meta.tone === 'free'
                               ? 'text-[#1B4D3E] dark:text-[#6BB68E] font-semibold'
-                              : meta.tone === 'busy'
-                                ? 'text-[#92400E] dark:text-[#FBBF24]'
-                                : 'text-[#7C7A72] dark:text-[#82817A]'
+                              : meta.tone === 'duplicate'
+                                ? 'text-[#3730A3] dark:text-[#A5B4FC] font-semibold'
+                                : meta.tone === 'busy'
+                                  ? 'text-[#92400E] dark:text-[#FBBF24]'
+                                  : 'text-[#7C7A72] dark:text-[#82817A]'
                         }`}
                       >
                         {meta.label}

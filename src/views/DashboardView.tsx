@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 
 interface DashboardViewProps {
-  onNavigate: (tab: ActiveTab, context?: { period?: number; teacher?: string }) => void;
+  onNavigate: (tab: ActiveTab, context?: { period?: number; teacher?: string; className?: string }) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
@@ -75,8 +75,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
     () => issues.filter(x => x.kind.toLowerCase() === 'conflict' || x.level === 'error'),
     [issues]
   );
+  const subjectRepeatIssues = useMemo(
+    () => issues.filter(x => x.kind.toLowerCase() === 'subjectrepeat'),
+    [issues]
+  );
   const otherWarns = useMemo(
-    () => issues.filter(x => x.level === 'warn' && x.kind.toLowerCase() !== 'conflict'),
+    () => issues.filter(
+      x => x.level === 'warn' && x.kind.toLowerCase() !== 'conflict' && x.kind.toLowerCase() !== 'subjectrepeat'
+    ),
     [issues]
   );
 
@@ -494,14 +500,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
           className={`rounded-2xl p-4 sm:p-5 border ${
             conflictIssues.length
               ? 'bg-[#FDF2F2] dark:bg-[#2A1818] border-[#FECACA] dark:border-[#5C2323]'
-              : otherWarns.length
-                ? 'bg-[#FEF9EB] dark:bg-[#292214] border-[#FDE68A] dark:border-[#6B4B16]'
-                : 'bg-white dark:bg-[#1A1C19] border-[#E2DFD7] dark:border-[#2D302A]'
+              : subjectRepeatIssues.length
+                ? 'bg-[#EEF2FF] dark:bg-[#1B2038] border-[#C7D2FE] dark:border-[#373F6B]'
+                : otherWarns.length
+                  ? 'bg-[#FEF9EB] dark:bg-[#292214] border-[#FDE68A] dark:border-[#6B4B16]'
+                  : 'bg-white dark:bg-[#1A1C19] border-[#E2DFD7] dark:border-[#2D302A]'
           }`}
         >
           <div className="flex items-start gap-3">
             {conflictIssues.length ? (
               <AlertTriangle className="w-5 h-5 text-[#991B1B] dark:text-[#F87171] shrink-0 mt-0.5" />
+            ) : subjectRepeatIssues.length ? (
+              <AlertTriangle className="w-5 h-5 text-[#3730A3] dark:text-[#A5B4FC] shrink-0 mt-0.5" />
             ) : otherWarns.length ? (
               <AlertTriangle className="w-5 h-5 text-[#92400E] dark:text-[#FBBF24] shrink-0 mt-0.5" />
             ) : (
@@ -510,38 +520,69 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
 
             <div className="flex-1 min-w-0">
               <h3 className="text-sm font-bold text-[#1C1D1A] dark:text-[#ECEBE6] tabular-nums">
-                {conflictIssues.length
-                  ? `${conflictIssues.length} Conflict${conflictIssues.length > 1 ? 's' : ''} Detected`
-                  : otherWarns.length
-                    ? `${otherWarns.length} Schedule Notice${otherWarns.length > 1 ? 's' : ''}`
-                    : 'Timetable is Conflict-Free'}
+                {conflictIssues.length && subjectRepeatIssues.length
+                  ? `${conflictIssues.length} Teacher Conflict${conflictIssues.length > 1 ? 's' : ''} · ${subjectRepeatIssues.length} Repeated Subject${subjectRepeatIssues.length > 1 ? 's' : ''}`
+                  : conflictIssues.length
+                    ? `${conflictIssues.length} Conflict${conflictIssues.length > 1 ? 's' : ''} Detected`
+                    : subjectRepeatIssues.length
+                      ? `${subjectRepeatIssues.length} Repeated Subject${subjectRepeatIssues.length > 1 ? 's' : ''} Detected`
+                      : otherWarns.length
+                        ? `${otherWarns.length} Schedule Notice${otherWarns.length > 1 ? 's' : ''}`
+                        : 'Timetable is Conflict-Free'}
               </h3>
               <p className="text-xs text-[#5C5B55] dark:text-[#A6A59D] mt-0.5">
-                {conflictIssues.length
-                  ? 'Teachers are double-booked in multiple classes during the same period.'
-                  : otherWarns.length
-                    ? 'Some periods require review.'
-                    : 'All classes, periods, and teacher schedules are aligned.'}
+                {conflictIssues.length && subjectRepeatIssues.length
+                  ? 'Some teachers are double-booked and some classes have repeated subjects on the same day.'
+                  : conflictIssues.length
+                    ? 'Teachers are double-booked in multiple classes during the same period.'
+                    : subjectRepeatIssues.length
+                      ? 'The same subject appears more than once in a class on the same day. Open Editor to adjust or allow.'
+                      : otherWarns.length
+                        ? 'Some periods require review.'
+                        : 'All classes, periods, subjects, and teacher schedules are aligned.'}
               </p>
 
-              {(conflictIssues.length > 0 || otherWarns.length > 0) && (
-                <ul className="mt-3 divide-y divide-[#FECACA]/70 dark:divide-[#5C2323]">
-                  {[...conflictIssues, ...otherWarns].slice(0, 4).map((issue, idx) => (
-                    <li key={idx} className="py-2 flex items-center justify-between gap-2 text-xs">
-                      <span className="text-[#1C1D1A] dark:text-[#ECEBE6] font-medium leading-snug">
-                        {issue.text}
-                      </span>
-                      {issue.kind.toLowerCase() === 'conflict' && issue.period !== undefined && issue.teacher && (
-                        <button
-                          type="button"
-                          onClick={() => onNavigate('editor', { period: issue.period, teacher: issue.teacher })}
-                          className="min-h-[36px] px-3 bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] text-white dark:text-[#0B1610] rounded-lg font-semibold shrink-0 transition-colors"
-                        >
-                          Fix →
-                        </button>
-                      )}
-                    </li>
-                  ))}
+              {(conflictIssues.length > 0 || subjectRepeatIssues.length > 0 || otherWarns.length > 0) && (
+                <ul className={`mt-3 divide-y ${
+                  conflictIssues.length
+                    ? 'divide-[#FECACA]/70 dark:divide-[#5C2323]'
+                    : subjectRepeatIssues.length
+                      ? 'divide-[#C7D2FE]/70 dark:divide-[#373F6B]'
+                      : 'divide-[#FDE68A]/70 dark:divide-[#6B4B16]'
+                }`}>
+                  {[...conflictIssues, ...subjectRepeatIssues, ...otherWarns].slice(0, 5).map((issue, idx) => {
+                    const isTeacherConflict = issue.kind.toLowerCase() === 'conflict' && issue.period !== undefined && issue.teacher;
+                    const isSubjectRepeat = issue.kind.toLowerCase() === 'subjectrepeat' && issue.period !== undefined && issue.className;
+                    return (
+                      <li key={idx} className="py-2 flex items-center justify-between gap-2 text-xs">
+                        <span className={`font-medium leading-snug ${
+                          isSubjectRepeat
+                            ? 'text-[#3730A3] dark:text-[#A5B4FC]'
+                            : 'text-[#1C1D1A] dark:text-[#ECEBE6]'
+                        }`}>
+                          {issue.text}
+                        </span>
+                        {isTeacherConflict && (
+                          <button
+                            type="button"
+                            onClick={() => onNavigate('editor', { period: issue.period, teacher: issue.teacher })}
+                            className="min-h-[36px] px-3 bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] text-white dark:text-[#0B1610] rounded-lg font-semibold shrink-0 transition-colors cursor-pointer"
+                          >
+                            Fix →
+                          </button>
+                        )}
+                        {isSubjectRepeat && (
+                          <button
+                            type="button"
+                            onClick={() => onNavigate('editor', { period: issue.period, className: issue.className })}
+                            className="min-h-[36px] px-3 bg-[#3730A3] hover:bg-[#312E81] dark:bg-[#818CF8] dark:hover:bg-[#A5B4FC] text-white dark:text-[#0F1226] rounded-lg font-semibold shrink-0 transition-colors cursor-pointer"
+                          >
+                            Fix →
+                          </button>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>

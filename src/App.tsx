@@ -42,7 +42,7 @@ const AppContent: React.FC = () => {
   // Stay at the same scroll position per tab after a refresh
   useScrollRestore(`utScroll_${activeTab}`);
 
-  const [editorJump, setEditorJump] = useState<{ period?: number; teacher?: string } | undefined>(undefined);
+  const [editorJump, setEditorJump] = useState<{ period?: number; teacher?: string; className?: string } | undefined>(undefined);
   // Set only when jumping in from the Dashboard; the Substitute board saves its own absent list per date.
   const [substituteTeacher, setSubstituteTeacher] = useState<string | undefined>(undefined);
   const [isHelpOpen, setIsHelpOpen] = useState<boolean>(false);
@@ -59,7 +59,7 @@ const AppContent: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleSelectTab = (tab: ActiveTab, jumpContext?: { period?: number; teacher?: string }) => {
+  const handleSelectTab = (tab: ActiveTab, jumpContext?: { period?: number; teacher?: string; className?: string }) => {
     if (tab !== activeTab) pushTabEntry(tab);
     setActiveTab(tab);
     try { localStorage.setItem('utCurrentTab', tab); } catch { /* ignore */ }
