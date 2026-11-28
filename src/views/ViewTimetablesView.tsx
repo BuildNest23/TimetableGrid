@@ -14,7 +14,8 @@ import {
 } from '../utils/printEngine';
 import { createTimetableCanvas } from '../utils/canvasExport';
 import { getPeriodTimes, PeriodTimeInfo } from '../utils/timings';
-import { triggerPrint } from '../utils/printUtils';
+import { canSaveNativePdf, saveAsPdf, triggerPrint } from '../utils/printUtils';
+import { shareSavedDownload } from '../utils/nativeFiles';
 import { useNow } from '../hooks/useNow';
 import { getLiveScheduleStatus } from '../utils/liveSchedule';
 import {
@@ -25,6 +26,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Printer,
+  FileDown,
   Image as ImageIcon,
   Share2,
   Loader2,
@@ -78,8 +80,10 @@ export const ViewTimetablesView: React.FC = () => {
 
   // Action loading states
   const [isPrinting, setIsPrinting] = useState<boolean>(false);
+  const [isSavingPdf, setIsSavingPdf] = useState<boolean>(false);
   const [isSavingImage, setIsSavingImage] = useState<boolean>(false);
   const [isSharing, setIsSharing] = useState<boolean>(false);
+  const showSavePdf = canSaveNativePdf();
 
   // Preview sizing
   const previewContainerRef = useRef<HTMLDivElement | null>(null);
@@ -432,23 +436,55 @@ export const ViewTimetablesView: React.FC = () => {
     return lines.join('\n');
   };
 
-  // Actions: Print, Save Image, Share
+  // Actions: Print, Save PDF, Save Image, Share
+  const buildCardPrintPayload = () => {
+    if (!popupItem || !cardHtml) return null;
+    const sheet = `<div style="width:100%; height:var(--page-h, 281mm); max-height:var(--page-h, 281mm); overflow:hidden; display:flex; flex-direction:column;">${cardHtml}</div>`;
+    const printTitle = popupItem.type === 'class'
+      ? `Class ${popupItem.id} Timetable`
+      : popupItem.type === 'teacher'
+        ? `Teacher ${popupItem.id} Timetable`
+        : `Period ${popupItem.id} Timetable`;
+    const title = `${printTitle}${data.schoolName ? ' - ' + data.schoolName : ''}`;
+    return { sheet, title };
+  };
+
   const handlePrint = () => {
-    if (!popupItem || !cardHtml) return;
+    const payload = buildCardPrintPayload();
+    if (!payload) return;
     setIsPrinting(true);
     try {
-      const sheet = `<div style="width:100%; height:var(--page-h, 281mm); max-height:var(--page-h, 281mm); overflow:hidden; display:flex; flex-direction:column;">${cardHtml}</div>`;
-      const printTitle = popupItem.type === 'class'
-        ? `Class ${popupItem.id} Timetable`
-        : popupItem.type === 'teacher'
-          ? `Teacher ${popupItem.id} Timetable`
-          : `Period ${popupItem.id} Timetable`;
-      triggerPrint(sheet, { orientation: 'portrait', title: `${printTitle}${data.schoolName ? ' - ' + data.schoolName : ''}` });
+      triggerPrint(payload.sheet, { orientation: 'portrait', title: payload.title });
     } catch (err) {
       console.error('Print error:', err);
       toast.error('Failed to start print.');
     } finally {
       window.setTimeout(() => setIsPrinting(false), 500);
+    }
+  };
+
+  const handleSavePdf = async () => {
+    const payload = buildCardPrintPayload();
+    if (!payload || isSavingPdf) return;
+    setIsSavingPdf(true);
+    try {
+      const saved = await saveAsPdf(payload.sheet, {
+        orientation: 'portrait',
+        margin: '8mm',
+        pageCount: 1,
+        title: payload.title
+      });
+      toast.success(`Saved to ${saved.displayPath}`, 5500, {
+        label: 'Share',
+        onClick: () => {
+          void shareSavedDownload(saved, payload.title);
+        }
+      });
+    } catch (err) {
+      console.error('PDF export error:', err);
+      toast.error('Failed to save PDF to Downloads/TimetableGrid.');
+    } finally {
+      setIsSavingPdf(false);
     }
   };
 
@@ -1064,6 +1100,19 @@ export const ViewTimetablesView: React.FC = () => {
                     {isPrinting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Printer className="w-4 h-4" />}
                     <span>Print</span>
                   </button>
+
+                  {showSavePdf && (
+                    <button
+                      type="button"
+                      onClick={handleSavePdf}
+                      disabled={isSavingPdf}
+                      className="min-h-[44px] px-2.5 sm:px-3.5 rounded-xl bg-[#F6F5F1] dark:bg-[#222520] hover:bg-[#EFECE5] dark:hover:bg-[#2B2E28] border border-[#E2DFD7] dark:border-[#2D302A] text-[#1C1D1A] dark:text-[#ECEBE6] text-xs font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                      title="Save PDF to Downloads/TimetableGrid"
+                    >
+                      {isSavingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileDown className="w-4 h-4" />}
+                      <span>PDF</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"

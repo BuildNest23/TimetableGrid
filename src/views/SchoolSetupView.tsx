@@ -3,6 +3,7 @@ import { Capacitor } from '@capacitor/core';
 import { useTimetable, TimetableIssue } from '../context/TimetableContext';
 import { useToast } from '../context/ToastContext';
 import { useShare, triggerBlobDownload } from '../context/ShareContext';
+import { shareSavedDownload } from '../utils/nativeFiles';
 import { getNativeStorageMetrics, NativeStorageMetrics } from '../utils/nativeStorage';
 import { ConfirmModal, ConfirmDialogOptions } from '../components/ConfirmModal';
 import { ActiveTab, PeriodTime, PeriodsDisplay, DAY_NAMES } from '../types/timetable';
@@ -854,13 +855,22 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
   const handleExportBackup = async () => {
     const { json, jsonFileName } = buildBackupData();
     const blob = new Blob([json], { type: 'application/json' });
+    const title = `TimetableGrid Backup (${data.schoolName || 'School'})`;
     try {
       const outcome = await triggerBlobDownload(blob, jsonFileName, {
-        title: `TimetableGrid Backup (${data.schoolName || 'School'})`
+        mimeType: 'application/json',
+        title
       });
-      if (outcome === 'web-downloaded') {
+      if (outcome.kind === 'android-saved') {
+        toast.success(`Saved to ${outcome.saved.displayPath}`, 5500, {
+          label: 'Share',
+          onClick: () => {
+            void shareSavedDownload(outcome.saved, title);
+          }
+        });
+      } else if (outcome.kind === 'web-downloaded') {
         toast.success(`Saved ${jsonFileName}`);
-      } else if (outcome === 'native-shared') {
+      } else if (outcome.kind === 'native-shared') {
         toast.success(`Backup ready (${jsonFileName})`);
       }
     } catch (err) {

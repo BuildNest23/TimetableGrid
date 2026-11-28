@@ -4,7 +4,12 @@ import { Capacitor } from '@capacitor/core';
 import { X, Copy, Download, MessageCircle, Share2, Check } from 'lucide-react';
 import { useBackClose } from '../hooks/useBackClose';
 import { useToast } from './ToastContext';
-import { saveOrShareBlob } from '../utils/nativeFiles';
+import {
+  saveBlobToDevice,
+  saveOrShareBlob,
+  shareSavedDownload,
+  type SaveFileOutcome
+} from '../utils/nativeFiles';
 
 export interface ShareFallbackPayload {
   title: string;
@@ -32,7 +37,7 @@ interface ShareContextType {
     whatsappText?: string;
   }) => Promise<void>;
   /**
-   * Direct PNG download (Android WebView bridge or browser anchor download).
+   * Direct PNG download (Android Downloads/TimetableGrid/ or browser anchor download).
    */
   saveCanvasPng: (canvas: HTMLCanvasElement, fileName: string) => Promise<boolean>;
   /**
@@ -51,9 +56,9 @@ const ShareContext = createContext<ShareContextType | null>(null);
 export function triggerBlobDownload(
   blob: Blob,
   fileName: string,
-  options?: { title?: string; text?: string }
-): Promise<'native-shared' | 'web-downloaded' | 'cancelled'> {
-  return saveOrShareBlob(blob, fileName, options);
+  options?: { mimeType?: string; title?: string; text?: string }
+): Promise<SaveFileOutcome> {
+  return saveBlobToDevice(blob, fileName, options);
 }
 
 export async function copyToClipboard(text: string): Promise<boolean> {
@@ -104,11 +109,20 @@ export const ShareProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!blob) return false;
 
     if (Capacitor.isNativePlatform()) {
-      const outcome = await saveOrShareBlob(blob, fileName, {
-        title: fileName.replace(/\.png$/i, ''),
+      const title = fileName.replace(/\.png$/i, '');
+      const outcome = await saveBlobToDevice(blob, fileName, {
+        mimeType: 'image/png',
+        title,
         dialogTitle: 'Save or Share PNG'
       });
-      if (outcome === 'native-shared') {
+      if (outcome.kind === 'android-saved') {
+        toast.success(`Saved to ${outcome.saved.displayPath}`, 5500, {
+          label: 'Share',
+          onClick: () => {
+            void shareSavedDownload(outcome.saved, title);
+          }
+        });
+      } else if (outcome.kind === 'native-shared') {
         toast.success(`Ready to save or share ${fileName}`);
       }
       return true;

@@ -1,7 +1,18 @@
 import { Capacitor } from '@capacitor/core';
 import { formatPeriodsDW, periodsHeading } from './periodsDW';
 import { TimetableData, DAY_NAMES, printYear } from '../types/timetable';
-import { bytesToBase64, shareNativeBase64File } from './nativeFiles';
+import {
+  bytesToBase64,
+  isAndroidDownloadsAvailable,
+  saveBase64ToAndroidDownloads,
+  shareNativeBase64File,
+  type SavedDownloadResult
+} from './nativeFiles';
+
+export interface ExcelExportResult {
+  fileName: string;
+  saved?: SavedDownloadResult;
+}
 
 declare global {
   interface Window {
@@ -335,7 +346,7 @@ export async function exportTimetableToExcel(
   teacherTotalPeriods: (teacher: string) => number,
   absentTeacher: string = "",
   getLeavesForDate?: (dateKey: string) => string[]
-): Promise<boolean> {
+): Promise<ExcelExportResult> {
   try {
     const sheetsSpec: {
       name: string;
@@ -820,14 +831,30 @@ export async function exportTimetableToExcel(
     const schoolSlug = (data.schoolName || "school").trim().replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "") || "school";
     const fileName = `${schoolSlug}-timetable-${stamp}.xlsx`;
 
+    const mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     if (Capacitor.isNativePlatform()) {
+      const base64Data = bytesToBase64(zipBytes);
+      if (isAndroidDownloadsAvailable()) {
+        try {
+          const saved = await saveBase64ToAndroidDownloads({
+            base64Data,
+            fileName,
+            mimeType
+          });
+          if (saved) {
+            return { fileName: saved.fileName, saved };
+          }
+        } catch (androidErr) {
+          console.warn("Direct Android Downloads save failed for Excel, falling back to share:", androidErr);
+        }
+      }
       await shareNativeBase64File({
-        base64Data: bytesToBase64(zipBytes),
+        base64Data,
         fileName,
         title: `${data.schoolName || "School"} Timetable (.xlsx)`,
         dialogTitle: "Save or Share Excel Workbook"
       });
-      return true;
+      return { fileName };
     }
 
     if (window.AndroidBackup && typeof window.AndroidBackup.saveBase64File === "function") {
@@ -836,10 +863,10 @@ export async function exportTimetableToExcel(
         const s = String(reader.result || "");
         const i = s.indexOf(",");
         const b64 = i >= 0 ? s.slice(i + 1) : s;
-        window.AndroidBackup?.saveBase64File?.(b64, fileName, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        window.AndroidBackup?.saveBase64File?.(b64, fileName, mimeType);
       };
       reader.readAsDataURL(blob);
-      return true;
+      return { fileName };
     }
 
     const url = URL.createObjectURL(blob);
@@ -850,7 +877,7 @@ export async function exportTimetableToExcel(
     a.click();
     document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 3000);
-    return true;
+    return { fileName };
   } catch (err) {
     console.error("Excel generation error:", err);
     throw err;

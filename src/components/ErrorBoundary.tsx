@@ -1,6 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RefreshCw, Download } from 'lucide-react';
-import { saveOrShareBlob } from '../utils/nativeFiles';
+import { saveBlobToDevice } from '../utils/nativeFiles';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -48,11 +48,14 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
       const fileName = `timetablegrid-emergency-backup-${stamp}.txt`;
 
-      const outcome = await saveOrShareBlob(blob, fileName, {
+      const outcome = await saveBlobToDevice(blob, fileName, {
+        mimeType: 'text/plain',
         title: 'TimetableGrid Emergency Backup',
         dialogTitle: 'Save Emergency Backup'
       });
-      if (outcome !== 'cancelled') {
+      if (outcome.kind === 'android-saved') {
+        this.setState({ notice: `Emergency backup saved to ${outcome.saved.displayPath}.` });
+      } else if (outcome.kind !== 'cancelled') {
         this.setState({ notice: `Emergency backup ready (${fileName}).` });
       }
     } catch (e) {

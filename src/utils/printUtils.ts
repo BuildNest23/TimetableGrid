@@ -1,18 +1,12 @@
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Capacitor } from '@capacitor/core';
 import { Printer } from '@capgo/capacitor-printer';
 import { PRINT_SIZES } from '../types/timetable';
-
-interface TimetablePrintPlugin {
-  printHtml(options: {
-    name: string;
-    html: string;
-    orientation: 'landscape' | 'portrait';
-    paperSize?: 'A4' | 'Letter' | 'Legal';
-    colorMode?: 'color' | 'monochrome';
-  }): Promise<void>;
-}
-
-const TimetablePrint = registerPlugin<TimetablePrintPlugin>('TimetablePrint');
+import {
+  ANDROID_EXPORT_FOLDER,
+  TimetablePrintNative,
+  isAndroidDownloadsAvailable,
+  type SavedDownloadResult
+} from './nativeFiles';
 
 declare global {
   interface Window {
@@ -29,6 +23,12 @@ export interface TriggerPrintOptions {
   pageSize?: string;
   /** Descriptive name for the saved PDF / print job (browsers and the Android print job use this title). */
   title?: string;
+  /** Optional explicit A4 page count for direct PDF export (prevents trailing blank pages). */
+  pageCount?: number;
+}
+
+export function canSaveNativePdf(): boolean {
+  return isAndroidDownloadsAvailable();
 }
 
 let activeCleanup: (() => void) | null = null;
@@ -114,7 +114,7 @@ export function deduplicateDataImages(html: string): { html: string; css: string
 /**
  * Build a complete standalone HTML5 print document with @page rules,
  * all active print CSS inlined, exact color-adjust flags, and deduplicated
- * base64 images for native Android printing via @capgo/capacitor-printer.
+ * base64 images for native Android printing.
  */
 export function buildStandalonePrintDocument(
   htmlContent: string,
@@ -219,8 +219,159 @@ export function buildStandalonePrintDocument(
 }
 
 /**
+ * Build a pixel-aligned A4 HTML document specifically for direct Android PdfDocument rendering:
+ * locks viewport width to exact A4 CSS pixels (1123x794 landscape or 794x1123 portrait) and
+ * aligns every .print-studio-page cleanly to page boundaries so multi-page PDFs never slice rows.
+ */
+export function buildPdfRenderDocument(
+  htmlContent: string,
+  options: TriggerPrintOptions = {}
+): string {
+  const sizeKey = options.printSize;
+  const mult = sizeKey ? (PRINT_SIZES[sizeKey] || PRINT_SIZES.m).mult : 1;
+  const portrait = options.orientation === 'portrait';
+  const pageWidthPx = portrait ? 794 : 1123;
+  const pageHeightPx = portrait ? 1123 : 794;
+  const pageH = portrait ? '281mm' : '194mm';
+  const marginStr = options.margin !== undefined ? options.margin : '8mm';
+  const docTitle = (options.title || 'TimetableGrid').replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim() || 'TimetableGrid';
+  const hasStudioPages = htmlContent.includes('print-studio-page');
+
+  const { html: bodyHtml, css: dedupCss } = deduplicateDataImages(htmlContent);
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=${pageWidthPx}, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>${escHtmlTitle(docTitle)}</title>
+  <style>
+    :root {
+      --page-h: ${pageH};
+      ${sizeKey ? `--mult: ${mult};` : ''}
+    }
+    *, *::before, *::after {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: ${pageWidthPx}px;
+      background: #fff !important;
+      color: #000 !important;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      overflow-x: hidden;
+    }
+    #printArea {
+      display: block !important;
+      width: ${pageWidthPx}px !important;
+      padding: ${hasStudioPages ? '0' : marginStr};
+      background: #fff !important;
+      color: #000 !important;
+      --page-h: ${pageH};
+      ${sizeKey ? `--mult: ${mult};` : ''}
+    }
+    .print-studio-page {
+      width: ${pageWidthPx}px !important;
+      height: ${pageHeightPx}px !important;
+      min-height: ${pageHeightPx}px !important;
+      max-height: ${pageHeightPx}px !important;
+      padding: ${marginStr} !important;
+      margin: 0 !important;
+      overflow: hidden !important;
+      background: #fff !important;
+      color: #000 !important;
+      box-sizing: border-box !important;
+    }
+    .print-sheet {
+      background: #fff !important;
+      color: #000 !important;
+    }
+    .print-sheet th,
+    .print-sheet td {
+      border-top: none !important;
+      border-left: none !important;
+      border-right: none !important;
+      border-bottom: 0.5pt solid #000 !important;
+      padding: calc(1.8mm * var(--mult, 1)) calc(1.5mm * var(--mult, 1)) !important;
+      font-weight: 700 !important;
+      text-align: center !important;
+      vertical-align: middle !important;
+      word-break: break-word !important;
+      overflow-wrap: break-word !important;
+      white-space: normal !important;
+      line-height: 1.2 !important;
+      color: #000 !important;
+      background: #fff !important;
+    }
+    .print-sheet th {
+      border-top: 1.75pt solid #000 !important;
+      border-bottom: 1pt solid #000 !important;
+      border-left: none !important;
+      border-right: none !important;
+      background: #fff !important;
+      font-size: calc(9pt * var(--mult, 1)) !important;
+      text-transform: uppercase !important;
+      letter-spacing: 0.06em !important;
+    }
+    .print-sheet tbody th,
+    .print-sheet tbody td:first-child {
+      font-family: Georgia, 'Times New Roman', serif !important;
+      font-weight: 700 !important;
+      text-align: left !important;
+      border-bottom: 0.5pt solid #000 !important;
+    }
+    .print-sheet td {
+      font-size: calc(8.5pt * var(--mult, 1)) !important;
+    }
+    ${dedupCss}
+  </style>
+</head>
+<body>
+  <div id="printArea">${bodyHtml}</div>
+</body>
+</html>`;
+}
+
+/**
+ * Directly renders a vector A4 PDF on Android and saves it into Downloads/TimetableGrid/.
+ */
+export async function saveAsPdf(
+  htmlContent: string,
+  options: TriggerPrintOptions = {}
+): Promise<SavedDownloadResult> {
+  if (!canSaveNativePdf()) {
+    throw new Error('Direct PDF saving is only available in the Android app.');
+  }
+
+  const cleanTitle = (options.title || 'TimetableGrid')
+    .replace(/[\\/:*?"<>|]+/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim() || 'TimetableGrid';
+  const orientation: 'landscape' | 'portrait' =
+    options.orientation === 'portrait' ? 'portrait' : 'landscape';
+
+  const pdfHtml = buildPdfRenderDocument(htmlContent, {
+    ...options,
+    orientation,
+    pageSize: options.pageSize || 'A4',
+    title: cleanTitle
+  });
+
+  return TimetablePrintNative.saveHtmlAsPdf({
+    name: cleanTitle,
+    html: pdfHtml,
+    orientation,
+    pageCount: options.pageCount,
+    folder: ANDROID_EXPORT_FOLDER
+  });
+}
+
+/**
  * Unified print entry point used by every print button across the app:
- * - On native Android (Capacitor): prints a standalone HTML document via @capgo/capacitor-printer.
+ * - On native Android (Capacitor): prints a standalone HTML document via TimetablePrint (A4 + orientation + Color).
  * - On web browsers: uses the existing offscreen #printArea + window.print() flow untouched.
  */
 export function triggerPrint(
@@ -250,7 +401,7 @@ export function triggerPrint(
       });
 
     if (Capacitor.getPlatform() === 'android' && Capacitor.isPluginAvailable('TimetablePrint')) {
-      void TimetablePrint.printHtml({
+      void TimetablePrintNative.printHtml({
         name: jobName,
         html: fullStandaloneHtml,
         orientation,

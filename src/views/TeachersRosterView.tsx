@@ -3,8 +3,9 @@ import { useTimetable } from '../context/TimetableContext';
 import { useShare } from '../context/ShareContext';
 import { useToast } from '../context/ToastContext';
 import { createTimetableCanvas } from '../utils/canvasExport';
-import { triggerPrint } from '../utils/printUtils';
-import { Printer, Download, Share2 } from 'lucide-react';
+import { canSaveNativePdf, saveAsPdf, triggerPrint } from '../utils/printUtils';
+import { shareSavedDownload } from '../utils/nativeFiles';
+import { Printer, FileDown, Loader2, Download, Share2 } from 'lucide-react';
 import { formatPeriodsDW, periodsHeading } from '../utils/periodsDW';
 import { buildRosterDoc } from '../utils/printDocs';
 
@@ -18,6 +19,8 @@ export const TeachersRosterView: React.FC = () => {
   const { saveCanvasPng, shareCanvasPng } = useShare();
   const toast = useToast();
   const [isExporting, setIsExporting] = useState(false);
+  const [isSavingPdf, setIsSavingPdf] = useState(false);
+  const showSavePdf = canSaveNativePdf();
 
   const stamp = new Date().toISOString().slice(0, 10);
 
@@ -28,6 +31,31 @@ export const TeachersRosterView: React.FC = () => {
       printSize: 'm',
       title: `Teachers Roster - ${stamp}`
     });
+  };
+
+  const handleSavePdf = async () => {
+    if (isSavingPdf) return;
+    setIsSavingPdf(true);
+    try {
+      const content = buildRosterDoc(data, getTeacherTotalPeriods, 'print');
+      const title = `Teachers Roster - ${stamp}`;
+      const saved = await saveAsPdf(content, {
+        orientation: 'portrait',
+        printSize: 'm',
+        title
+      });
+      toast.success(`Saved to ${saved.displayPath}`, 5500, {
+        label: 'Share',
+        onClick: () => {
+          void shareSavedDownload(saved, title);
+        }
+      });
+    } catch (err) {
+      console.error('Roster PDF export failed:', err);
+      toast.error('Could not save Teachers Roster PDF.');
+    } finally {
+      setIsSavingPdf(false);
+    }
   };
 
   const buildPlainText = () => {
@@ -91,6 +119,18 @@ export const TeachersRosterView: React.FC = () => {
               <Printer className="w-4 h-4" />
               <span>Print Roster</span>
             </button>
+            {showSavePdf && (
+              <button
+                type="button"
+                disabled={isSavingPdf}
+                onClick={handleSavePdf}
+                className="min-h-[44px] px-3.5 bg-[#F6F5F1] hover:bg-[#EFECE5] dark:bg-[#222520] dark:hover:bg-[#2C3029] border border-[#E2DFD7] dark:border-[#2D302A] text-[#1C1D1A] dark:text-[#ECEBE6] rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                title="Save PDF to Downloads/TimetableGrid"
+              >
+                {isSavingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileDown className="w-4 h-4" />}
+                <span>{isSavingPdf ? 'Saving…' : 'PDF'}</span>
+              </button>
+            )}
             <button
               type="button"
               disabled={isExporting}

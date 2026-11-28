@@ -12,7 +12,8 @@ import {
   MARGIN_PX
 } from '../utils/printEngine';
 import { esc } from '../utils/printHtml';
-import { triggerPrint } from '../utils/printUtils';
+import { canSaveNativePdf, saveAsPdf, triggerPrint } from '../utils/printUtils';
+import { shareSavedDownload } from '../utils/nativeFiles';
 import { exportTimetableToExcel } from '../utils/excelExport';
 import {
   Printer,
@@ -24,6 +25,8 @@ import {
   ChevronDown,
   AlertTriangle,
   FileSpreadsheet,
+  FileDown,
+  Loader2,
   Download,
   Scissors
 } from 'lucide-react';
@@ -44,6 +47,8 @@ export const PrintStudioView: React.FC = () => {
   const [selectedTeacher, setSelectedTeacher] = useState<string>(data.teachers[0] || '');
   const [stripsGrid, setStripsGrid] = useState<string>('4x2');
   const [isExportingExcel, setIsExportingExcel] = useState<boolean>(false);
+  const [isSavingPdf, setIsSavingPdf] = useState<boolean>(false);
+  const showSavePdf = canSaveNativePdf();
 
   const [fontPt, setFontPt] = useState<number>(() => data.printFontPt || 7.5);
   const [orientation, setOrientation] = useState<'landscape' | 'portrait'>(() => data.printOrientation || 'landscape');
@@ -223,14 +228,24 @@ export const PrintStudioView: React.FC = () => {
     setIsExportingExcel(true);
     try {
       const absentTeacher = localStorage.getItem('utAbsentTeacher') || '';
-      await exportTimetableToExcel(
+      const result = await exportTimetableToExcel(
         data,
         teacherPeriodSummary,
         getTeacherTotalPeriods,
         absentTeacher,
         getLeavesForDate
       );
-      toast.success('Excel workbook downloaded');
+      if (result.saved) {
+        const saved = result.saved;
+        toast.success(`Saved to ${saved.displayPath}`, 5500, {
+          label: 'Share',
+          onClick: () => {
+            void shareSavedDownload(saved, `${data.schoolName || 'School'} Timetable (.xlsx)`);
+          }
+        });
+      } else {
+        toast.success('Excel workbook downloaded');
+      }
     } catch (err) {
       console.error('Excel export error:', err);
       toast.error('Failed to generate Excel workbook.');
@@ -349,6 +364,31 @@ export const PrintStudioView: React.FC = () => {
   const handlePrint = () => {
     const printableHtml = buildPrintableHtml(data, layoutResult, layoutOpts);
     triggerPrint(printableHtml, { orientation, margin: '8mm', title: printFileTitle });
+  };
+
+  const handleSavePdf = async () => {
+    if (layoutError || isSavingPdf) return;
+    setIsSavingPdf(true);
+    try {
+      const printableHtml = buildPrintableHtml(data, layoutResult, layoutOpts);
+      const saved = await saveAsPdf(printableHtml, {
+        orientation,
+        margin: '8mm',
+        title: printFileTitle,
+        pageCount: layoutResult.pageCount
+      });
+      toast.success(`Saved to ${saved.displayPath}`, 5500, {
+        label: 'Share',
+        onClick: () => {
+          void shareSavedDownload(saved, printFileTitle);
+        }
+      });
+    } catch (err) {
+      console.error('PDF export error:', err);
+      toast.error('Failed to save PDF to Downloads/TimetableGrid.');
+    } finally {
+      setIsSavingPdf(false);
+    }
   };
 
   const readabilityStatus = useMemo(() => {
@@ -754,21 +794,54 @@ export const PrintStudioView: React.FC = () => {
             </div>
           )}
 
-          {/* Print Button */}
-          <button
-            type="button"
-            onClick={handlePrint}
-            disabled={!!layoutError}
-            className={`w-full min-h-[48px] py-3 px-4 rounded-xl text-sm font-semibold transition-colors flex items-center justify-center gap-2 ${
-              layoutError
-                ? 'bg-[#EFECE5] dark:bg-[#222520] text-[#7C7A72] dark:text-[#82817A] cursor-not-allowed border border-[#E2DFD7] dark:border-[#2D302A]'
-                : 'bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] dark:hover:bg-[#5CA880] text-white dark:text-[#0B1610] cursor-pointer'
-            }`}
-            title={layoutError ? 'Some rows do not fit, reduce the size before printing' : 'Print Timetable'}
-          >
-            <Printer className="w-4 h-4" />
-            <span>Print Timetable</span>
-          </button>
+          {/* Print & Save PDF Buttons */}
+          {showSavePdf ? (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={handlePrint}
+                disabled={!!layoutError}
+                className={`min-h-[48px] py-3 px-3 rounded-xl text-sm font-semibold transition-colors flex items-center justify-center gap-2 ${
+                  layoutError
+                    ? 'bg-[#EFECE5] dark:bg-[#222520] text-[#7C7A72] dark:text-[#82817A] cursor-not-allowed border border-[#E2DFD7] dark:border-[#2D302A]'
+                    : 'bg-[#F6F5F1] hover:bg-[#EFECE5] dark:bg-[#222520] dark:hover:bg-[#2B2E28] border border-[#E2DFD7] dark:border-[#2D302A] text-[#1C1D1A] dark:text-[#ECEBE6] cursor-pointer'
+                }`}
+                title={layoutError ? 'Some rows do not fit, reduce the size before printing' : 'Open Android Print Dialog'}
+              >
+                <Printer className="w-4 h-4 shrink-0" />
+                <span>Print</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleSavePdf}
+                disabled={!!layoutError || isSavingPdf}
+                className={`min-h-[48px] py-3 px-3 rounded-xl text-sm font-semibold transition-colors flex items-center justify-center gap-2 ${
+                  layoutError || isSavingPdf
+                    ? 'bg-[#EFECE5] dark:bg-[#222520] text-[#7C7A72] dark:text-[#82817A] cursor-not-allowed border border-[#E2DFD7] dark:border-[#2D302A]'
+                    : 'bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] dark:hover:bg-[#5CA880] text-white dark:text-[#0B1610] cursor-pointer'
+                }`}
+                title={layoutError ? 'Some rows do not fit, reduce the size before saving PDF' : 'Save PDF to Downloads/TimetableGrid'}
+              >
+                {isSavingPdf ? <Loader2 className="w-4 h-4 shrink-0 animate-spin" /> : <FileDown className="w-4 h-4 shrink-0" />}
+                <span>{isSavingPdf ? 'Saving…' : 'Save PDF'}</span>
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={handlePrint}
+              disabled={!!layoutError}
+              className={`w-full min-h-[48px] py-3 px-4 rounded-xl text-sm font-semibold transition-colors flex items-center justify-center gap-2 ${
+                layoutError
+                  ? 'bg-[#EFECE5] dark:bg-[#222520] text-[#7C7A72] dark:text-[#82817A] cursor-not-allowed border border-[#E2DFD7] dark:border-[#2D302A]'
+                  : 'bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] dark:hover:bg-[#5CA880] text-white dark:text-[#0B1610] cursor-pointer'
+              }`}
+              title={layoutError ? 'Some rows do not fit, reduce the size before printing' : 'Print Timetable'}
+            >
+              <Printer className="w-4 h-4" />
+              <span>Print Timetable</span>
+            </button>
+          )}
         </div>
 
         {/* Excel Export Section */}

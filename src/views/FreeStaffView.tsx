@@ -3,11 +3,12 @@ import { useTimetable } from '../context/TimetableContext';
 import { useShare } from '../context/ShareContext';
 import { useToast } from '../context/ToastContext';
 import { createTimetableCanvas } from '../utils/canvasExport';
-import { triggerPrint } from '../utils/printUtils';
+import { canSaveNativePdf, saveAsPdf, triggerPrint } from '../utils/printUtils';
+import { shareSavedDownload } from '../utils/nativeFiles';
 import { DAY_NAMES } from '../types/timetable';
 import { dateKey } from '../utils/dates';
 import { buildFreeStaffDoc } from '../utils/printDocs';
-import { Printer, Download, Share2 } from 'lucide-react';
+import { Printer, FileDown, Loader2, Download, Share2 } from 'lucide-react';
 
 export const FreeStaffView: React.FC = () => {
   const {
@@ -21,6 +22,8 @@ export const FreeStaffView: React.FC = () => {
   const { saveCanvasPng, shareCanvasPng } = useShare();
   const toast = useToast();
   const [isExporting, setIsExporting] = useState(false);
+  const [isSavingPdf, setIsSavingPdf] = useState(false);
+  const showSavePdf = canSaveNativePdf();
 
   const todayKey = dateKey();
   const dayIdx = useMemo(() => {
@@ -119,6 +122,30 @@ export const FreeStaffView: React.FC = () => {
     });
   };
 
+  const handleSavePdf = async () => {
+    if (isSavingPdf) return;
+    setIsSavingPdf(true);
+    try {
+      const title = `Free Staff by Period - ${todayKey}`;
+      const saved = await saveAsPdf(buildFreeHtml('print'), {
+        orientation: 'portrait',
+        printSize: 'm',
+        title
+      });
+      toast.success(`Saved to ${saved.displayPath}`, 5500, {
+        label: 'Share',
+        onClick: () => {
+          void shareSavedDownload(saved, title);
+        }
+      });
+    } catch (err) {
+      console.error('Free staff PDF export failed:', err);
+      toast.error('Could not save Free Staff PDF.');
+    } finally {
+      setIsSavingPdf(false);
+    }
+  };
+
   const handleExportImage = async (share: boolean) => {
     setIsExporting(true);
     try {
@@ -169,6 +196,18 @@ export const FreeStaffView: React.FC = () => {
               <Printer className="w-4 h-4" />
               <span>Print</span>
             </button>
+            {showSavePdf && (
+              <button
+                type="button"
+                disabled={isSavingPdf}
+                onClick={handleSavePdf}
+                className="min-h-[44px] px-3.5 bg-[#F6F5F1] hover:bg-[#EFECE5] dark:bg-[#222520] dark:hover:bg-[#2C3029] border border-[#E2DFD7] dark:border-[#2D302A] text-[#1C1D1A] dark:text-[#ECEBE6] rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                title="Save PDF to Downloads/TimetableGrid"
+              >
+                {isSavingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileDown className="w-4 h-4" />}
+                <span>{isSavingPdf ? 'Saving…' : 'PDF'}</span>
+              </button>
+            )}
             <button
               type="button"
               disabled={isExporting}

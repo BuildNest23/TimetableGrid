@@ -7,7 +7,8 @@ import { DAY_NAMES, SubstituteBoard } from '../types/timetable';
 import { formatPeriodsDW } from '../utils/periodsDW';
 import { buildSubstituteDoc, SubstituteDocRow } from '../utils/printDocs';
 import { createTimetableCanvas } from '../utils/canvasExport';
-import { triggerPrint } from '../utils/printUtils';
+import { canSaveNativePdf, saveAsPdf, triggerPrint } from '../utils/printUtils';
+import { shareSavedDownload } from '../utils/nativeFiles';
 import { dateKey } from '../utils/dates';
 import { useBackClose } from '../hooks/useBackClose';
 import { ConfirmModal, ConfirmDialogOptions } from '../components/ConfirmModal';
@@ -24,6 +25,8 @@ import {
 } from '../utils/substitute';
 import {
   Printer,
+  FileDown,
+  Loader2,
   Download,
   Share2,
   Plus,
@@ -75,6 +78,8 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
   } = useTimetable();
   const toast = useToast();
   const { saveCanvasPng, shareCanvasPng } = useShare();
+  const [isSavingPdf, setIsSavingPdf] = useState(false);
+  const showSavePdf = canSaveNativePdf();
 
   const isValidSchoolDay = (key: string): boolean => dayIndexForDate(data, key) >= 0;
 
@@ -331,6 +336,34 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
       printSize: 'm',
       title: `Substitute Sheet - ${absent.join(', ')} - ${leaveDate}`
     });
+  };
+
+  const handleSavePdf = async () => {
+    if (!absent.length) {
+      toast.error('Add an absent teacher first.');
+      return;
+    }
+    if (isSavingPdf) return;
+    setIsSavingPdf(true);
+    try {
+      const title = `Substitute Sheet - ${absent.join(', ')} - ${leaveDate}`;
+      const saved = await saveAsPdf(buildSheetHtml('print'), {
+        orientation: 'portrait',
+        printSize: 'm',
+        title
+      });
+      toast.success(`Saved to ${saved.displayPath}`, 5500, {
+        label: 'Share',
+        onClick: () => {
+          void shareSavedDownload(saved, title);
+        }
+      });
+    } catch (err) {
+      console.error('Substitute PDF export failed:', err);
+      toast.error('Could not save Substitute PDF.');
+    } finally {
+      setIsSavingPdf(false);
+    }
   };
 
   const handleExportImage = async (share: boolean) => {
@@ -1088,6 +1121,18 @@ export const SubstituteView: React.FC<SubstituteViewProps> = ({
               <Printer className="w-4 h-4" />
               <span>Print</span>
             </button>
+            {showSavePdf && (
+              <button
+                type="button"
+                onClick={handleSavePdf}
+                disabled={isSavingPdf}
+                className={BTN_SOFT}
+                title="Save PDF to Downloads/TimetableGrid"
+              >
+                {isSavingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileDown className="w-4 h-4" />}
+                <span>{isSavingPdf ? 'Saving…' : 'PDF'}</span>
+              </button>
+            )}
             <button type="button" onClick={() => handleExportImage(false)} disabled={isExporting} className={BTN_SOFT}>
               <Download className="w-4 h-4" />
               <span>{isExporting ? '…' : 'PNG'}</span>

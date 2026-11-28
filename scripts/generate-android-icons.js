@@ -242,7 +242,7 @@ for (const { dir, w, h } of splashTargets) {
   }
 }
 
-// Generate native Android print plugin with explicit PrintAttributes (A4 + orientation + Color)
+// Generate native Android print & Downloads/TimetableGrid export plugin
 const javaPkgDir = path.resolve('android', 'app', 'src', 'main', 'java', 'com', 'timetablegrid', 'app');
 fs.mkdirSync(javaPkgDir, { recursive: true });
 
@@ -251,24 +251,476 @@ fs.writeFileSync(
   `package com.timetablegrid.app;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
+import android.database.Cursor;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.pdf.PdfDocument;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
 import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintJob;
 import android.print.PrintManager;
+import android.provider.MediaStore;
+import android.util.Base64;
+import android.view.View;
+import android.view.ViewGroup;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import androidx.core.content.FileProvider;
+import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 @CapacitorPlugin(name = "TimetablePrint")
 public class TimetablePrintPlugin extends Plugin {
 
     private WebView activePrintWebView;
+
+    private interface StreamWriter {
+        void write(OutputStream out) throws IOException;
+    }
+
+    private static class SavedFileResult {
+        final String uri;
+        final String fileName;
+        final String displayPath;
+        final String mimeType;
+
+        SavedFileResult(String uri, String fileName, String displayPath, String mimeType) {
+            this.uri = uri;
+            this.fileName = fileName;
+            this.displayPath = displayPath;
+            this.mimeType = mimeType;
+        }
+    }
+
+    private static String sanitizeSegment(String input, String fallback) {
+        if (input == null) {
+            return fallback;
+        }
+        String cleaned = input
+            .replaceAll("[\\\\\\\\/:*?\\"<>|]+", "-")
+            .replaceAll("\\\\s+", " ")
+            .trim();
+        while (cleaned.startsWith(".") || cleaned.startsWith("-")) {
+            cleaned = cleaned.substring(1).trim();
+        }
+        return cleaned.isEmpty() ? fallback : cleaned;
+    }
+
+    private static String queryDisplayName(ContentResolver resolver, Uri uri, String fallback) {
+        Cursor cursor = null;
+        try {
+            cursor = resolver.query(uri, new String[] { MediaStore.MediaColumns.DISPLAY_NAME }, null, null, null);
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String name = cursor.getString(idx);
+                    if (name != null && !name.trim().isEmpty()) {
+                        return name;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // Fall back to requested filename
+        } finally {
+            if (cursor != null) {
+                cursor.close();
+            }
+        }
+        return fallback;
+    }
+
+    private static File uniqueFile(File dir, String fileName) {
+        File candidate = new File(dir, fileName);
+        if (!candidate.exists()) {
+            return candidate;
+        }
+        int dot = fileName.lastIndexOf('.');
+        String base = dot > 0 ? fileName.substring(0, dot) : fileName;
+        String ext = dot > 0 ? fileName.substring(dot) : "";
+        for (int i = 1; i < 500; i++) {
+            File next = new File(dir, base + " (" + i + ")" + ext);
+            if (!next.exists()) {
+                return next;
+            }
+        }
+        return new File(dir, base + "-" + System.currentTimeMillis() + ext);
+    }
+
+    private SavedFileResult writeToDownloadsFolder(
+        Context context,
+        String folderName,
+        String rawFileName,
+        String mimeType,
+        StreamWriter writer
+    ) throws IOException {
+        String safeFolder = sanitizeSegment(folderName, "TimetableGrid");
+        String safeFile = sanitizeSegment(rawFileName, "TimetableGrid-export");
+        String resolvedMime = (mimeType == null || mimeType.trim().isEmpty())
+            ? "application/octet-stream"
+            : mimeType.trim();
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentResolver resolver = context.getContentResolver();
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, safeFile);
+            values.put(MediaStore.MediaColumns.MIME_TYPE, resolvedMime);
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + safeFolder);
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+            Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) {
+                throw new IOException("Could not create file in Downloads/" + safeFolder);
+            }
+
+            try {
+                try (OutputStream out = resolver.openOutputStream(uri, "w")) {
+                    if (out == null) {
+                        throw new IOException("Could not open output stream for Downloads/" + safeFolder);
+                    }
+                    writer.write(out);
+                    out.flush();
+                }
+
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                resolver.update(uri, done, null, null);
+
+                String actualName = queryDisplayName(resolver, uri, safeFile);
+                return new SavedFileResult(
+                    uri.toString(),
+                    actualName,
+                    "Downloads/" + safeFolder + "/" + actualName,
+                    resolvedMime
+                );
+            } catch (Exception ex) {
+                try {
+                    resolver.delete(uri, null, null);
+                } catch (Exception ignored) {
+                    // Ignore cleanup error
+                }
+                if (ex instanceof IOException) {
+                    throw (IOException) ex;
+                }
+                throw new IOException("Failed writing file: " + ex.getMessage(), ex);
+            }
+        }
+
+        // Android 7-9 (API 24-28): write into public Downloads/TimetableGrid, falling back to app Downloads if needed
+        File publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+        File targetDir = new File(publicDownloads, safeFolder);
+        boolean usedAppExternal = false;
+
+        try {
+            if (!targetDir.exists() && !targetDir.mkdirs()) {
+                throw new IOException("Could not create directory");
+            }
+            File outFile = uniqueFile(targetDir, safeFile);
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                writer.write(fos);
+                fos.flush();
+            }
+            Uri contentUri = FileProvider.getUriForFile(
+                context,
+                context.getPackageName() + ".fileprovider",
+                outFile
+            );
+            return new SavedFileResult(
+                contentUri.toString(),
+                outFile.getName(),
+                "Downloads/" + safeFolder + "/" + outFile.getName(),
+                resolvedMime
+            );
+        } catch (SecurityException | IOException primaryErr) {
+            File appDownloads = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+            if (appDownloads == null) {
+                throw new IOException("Storage unavailable: " + primaryErr.getMessage(), primaryErr);
+            }
+            File fallbackDir = new File(appDownloads, safeFolder);
+            if (!fallbackDir.exists()) {
+                fallbackDir.mkdirs();
+            }
+            File outFile = uniqueFile(fallbackDir, safeFile);
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                writer.write(fos);
+                fos.flush();
+            }
+            usedAppExternal = true;
+            Uri contentUri = FileProvider.getUriForFile(
+                context,
+                context.getPackageName() + ".fileprovider",
+                outFile
+            );
+            String label = usedAppExternal
+                ? "TimetableGrid/" + outFile.getName()
+                : "Downloads/" + safeFolder + "/" + outFile.getName();
+            return new SavedFileResult(contentUri.toString(), outFile.getName(), label, resolvedMime);
+        }
+    }
+
+    @PluginMethod
+    public void saveToDownloads(PluginCall call) {
+        final String base64Data = call.getString("base64Data");
+        final String fileName = call.getString("fileName");
+        final String mimeType = call.getString("mimeType", "application/octet-stream");
+        final String folder = call.getString("folder", "TimetableGrid");
+
+        if (base64Data == null || fileName == null || fileName.trim().isEmpty()) {
+            call.reject("Missing base64Data or fileName");
+            return;
+        }
+
+        final Context context = getContext();
+        if (context == null) {
+            call.reject("Context unavailable");
+            return;
+        }
+
+        new Thread(() -> {
+            try {
+                final byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);
+                SavedFileResult saved = writeToDownloadsFolder(
+                    context,
+                    folder,
+                    fileName,
+                    mimeType,
+                    out -> out.write(bytes)
+                );
+
+                JSObject ret = new JSObject();
+                ret.put("uri", saved.uri);
+                ret.put("fileName", saved.fileName);
+                ret.put("displayPath", saved.displayPath);
+                ret.put("mimeType", saved.mimeType);
+                call.resolve(ret);
+            } catch (Exception ex) {
+                call.reject("Failed to save file: " + ex.getMessage(), ex);
+            }
+        }).start();
+    }
+
+    @PluginMethod
+    public void saveHtmlAsPdf(PluginCall call) {
+        final String html = call.getString("html");
+        if (html == null || html.isEmpty()) {
+            call.reject("Missing HTML content for PDF");
+            return;
+        }
+
+        final String rawName = call.getString("name", "TimetableGrid");
+        final String orientation = call.getString("orientation", "landscape");
+        final String folder = call.getString("folder", "TimetableGrid");
+        final int requestedPageCount = call.getInt("pageCount", 0);
+
+        final Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Activity unavailable");
+            return;
+        }
+
+        final boolean isPortrait = "portrait".equalsIgnoreCase(orientation);
+        final int pageWidthPx = isPortrait ? 794 : 1123;
+        final int pageHeightPx = isPortrait ? 1123 : 794;
+        final int pdfWidthPt = isPortrait ? 595 : 842;
+        final int pdfHeightPt = isPortrait ? 842 : 595;
+
+        String cleanedBase = sanitizeSegment(rawName, "TimetableGrid");
+        if (cleanedBase.toLowerCase().endsWith(".pdf")) {
+            cleanedBase = cleanedBase.substring(0, cleanedBase.length() - 4).trim();
+            if (cleanedBase.isEmpty()) {
+                cleanedBase = "TimetableGrid";
+            }
+        }
+        final String finalPdfName = cleanedBase + ".pdf";
+
+        activity.runOnUiThread(() -> {
+            try {
+                final ViewGroup rootView = (ViewGroup) activity.getWindow().getDecorView();
+                final WebView pdfWebView = new WebView(activity);
+                pdfWebView.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+                pdfWebView.setBackgroundColor(Color.WHITE);
+                pdfWebView.setInitialScale(100);
+                pdfWebView.setVerticalScrollBarEnabled(false);
+                pdfWebView.setHorizontalScrollBarEnabled(false);
+                pdfWebView.setFocusable(false);
+                pdfWebView.setClickable(false);
+                pdfWebView.setTranslationX(100000f);
+
+                WebSettings settings = pdfWebView.getSettings();
+                settings.setJavaScriptEnabled(false);
+                settings.setAllowFileAccess(false);
+                settings.setAllowContentAccess(false);
+                settings.setLoadsImagesAutomatically(true);
+                settings.setUseWideViewPort(true);
+                settings.setLoadWithOverviewMode(false);
+                settings.setTextZoom(100);
+
+                FrameLayout.LayoutParams initialLp = new FrameLayout.LayoutParams(pageWidthPx, pageHeightPx);
+                rootView.addView(pdfWebView, initialLp);
+
+                final AtomicBoolean handled = new AtomicBoolean(false);
+                final Runnable cleanupWebView = () -> {
+                    try {
+                        if (pdfWebView.getParent() instanceof ViewGroup) {
+                            ((ViewGroup) pdfWebView.getParent()).removeView(pdfWebView);
+                        }
+                        pdfWebView.stopLoading();
+                        pdfWebView.destroy();
+                    } catch (Exception ignored) {
+                        // Ignore WebView teardown issues
+                    }
+                };
+
+                pdfWebView.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public void onPageFinished(WebView view, String url) {
+                        if (!handled.compareAndSet(false, true)) {
+                            return;
+                        }
+
+                        view.postDelayed(() -> {
+                            try {
+                                int measuredPages = requestedPageCount > 0
+                                    ? requestedPageCount
+                                    : Math.max(1, (int) Math.ceil(Math.max(1, view.getContentHeight() - 16) / (double) pageHeightPx));
+                                final int totalPages = Math.max(1, Math.min(measuredPages, 80));
+                                final int totalHeightPx = totalPages * pageHeightPx;
+
+                                ViewGroup.LayoutParams lp = view.getLayoutParams();
+                                if (lp != null) {
+                                    lp.width = pageWidthPx;
+                                    lp.height = totalHeightPx;
+                                    view.setLayoutParams(lp);
+                                }
+                                int wSpec = View.MeasureSpec.makeMeasureSpec(pageWidthPx, View.MeasureSpec.EXACTLY);
+                                int hSpec = View.MeasureSpec.makeMeasureSpec(totalHeightPx, View.MeasureSpec.EXACTLY);
+                                view.measure(wSpec, hSpec);
+                                view.layout(0, 0, pageWidthPx, totalHeightPx);
+                                view.invalidate();
+
+                                view.postDelayed(() -> {
+                                    final PdfDocument document = new PdfDocument();
+                                    try {
+                                        float scaleX = (float) pdfWidthPt / (float) pageWidthPx;
+                                        float scaleY = (float) pdfHeightPt / (float) pageHeightPx;
+
+                                        for (int p = 0; p < totalPages; p++) {
+                                            PdfDocument.PageInfo pageInfo = new PdfDocument.PageInfo.Builder(
+                                                pdfWidthPt,
+                                                pdfHeightPt,
+                                                p + 1
+                                            ).create();
+                                            PdfDocument.Page page = document.startPage(pageInfo);
+                                            Canvas canvas = page.getCanvas();
+                                            canvas.drawColor(Color.WHITE);
+                                            int saveCount = canvas.save();
+                                            canvas.scale(scaleX, scaleY);
+                                            canvas.translate(0f, -(p * pageHeightPx));
+                                            view.draw(canvas);
+                                            canvas.restoreToCount(saveCount);
+                                            document.finishPage(page);
+                                        }
+
+                                        cleanupWebView.run();
+
+                                        final Context appContext = activity.getApplicationContext();
+                                        new Thread(() -> {
+                                            try {
+                                                SavedFileResult saved = writeToDownloadsFolder(
+                                                    appContext,
+                                                    folder,
+                                                    finalPdfName,
+                                                    "application/pdf",
+                                                    document::writeTo
+                                                );
+
+                                                JSObject ret = new JSObject();
+                                                ret.put("uri", saved.uri);
+                                                ret.put("fileName", saved.fileName);
+                                                ret.put("displayPath", saved.displayPath);
+                                                ret.put("mimeType", saved.mimeType);
+                                                ret.put("pageCount", totalPages);
+                                                call.resolve(ret);
+                                            } catch (Exception writeEx) {
+                                                call.reject("Could not save PDF: " + writeEx.getMessage(), writeEx);
+                                            } finally {
+                                                document.close();
+                                            }
+                                        }).start();
+                                    } catch (Exception drawEx) {
+                                        document.close();
+                                        cleanupWebView.run();
+                                        call.reject("Could not render PDF pages: " + drawEx.getMessage(), drawEx);
+                                    }
+                                }, 180);
+                            } catch (Exception layoutEx) {
+                                cleanupWebView.run();
+                                call.reject("Could not measure PDF layout: " + layoutEx.getMessage(), layoutEx);
+                            }
+                        }, 280);
+                    }
+                });
+
+                pdfWebView.loadDataWithBaseURL("about:blank", html, "text/html", "UTF-8", null);
+            } catch (Exception ex) {
+                call.reject("Failed to start PDF export: " + ex.getMessage(), ex);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void shareUri(PluginCall call) {
+        final String uriStr = call.getString("uri");
+        if (uriStr == null || uriStr.trim().isEmpty()) {
+            call.reject("Missing URI to share");
+            return;
+        }
+
+        final String mimeType = call.getString("mimeType", "*/*");
+        final String title = call.getString("title", "Share file");
+
+        final Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Activity unavailable");
+            return;
+        }
+
+        activity.runOnUiThread(() -> {
+            try {
+                Uri parsedUri = Uri.parse(uriStr);
+                Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                sendIntent.setType(mimeType != null && !mimeType.trim().isEmpty() ? mimeType : "*/*");
+                sendIntent.putExtra(Intent.EXTRA_STREAM, parsedUri);
+                sendIntent.putExtra(Intent.EXTRA_SUBJECT, title);
+                sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                sendIntent.setClipData(ClipData.newRawUri(title, parsedUri));
+
+                Intent chooser = Intent.createChooser(sendIntent, title);
+                chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                activity.startActivity(chooser);
+                call.resolve();
+            } catch (Exception ex) {
+                call.reject("Could not share file: " + ex.getMessage(), ex);
+            }
+        });
+    }
 
     @PluginMethod
     public void printHtml(PluginCall call) {
@@ -363,11 +815,13 @@ fs.writeFileSync(
   `package com.timetablegrid.app;
 
 import android.os.Bundle;
+import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        WebView.enableSlowWholeDocumentDraw();
         registerPlugin(TimetablePrintPlugin.class);
         super.onCreate(savedInstanceState);
     }
@@ -375,5 +829,6 @@ public class MainActivity extends BridgeActivity {
 `
 );
 
-console.log('TimetableGrid Android icons, theme, and native print plugin configured successfully.');
+console.log('TimetableGrid Android icons, theme, native print, and Downloads/TimetableGrid export plugin configured successfully.');
+
 

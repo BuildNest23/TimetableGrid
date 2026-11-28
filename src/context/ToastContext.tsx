@@ -4,17 +4,23 @@ import { CheckCircle2, AlertCircle, Info, X } from 'lucide-react';
 
 export type ToastTone = 'success' | 'error' | 'info';
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 interface ToastItem {
   id: number;
   message: string;
   tone: ToastTone;
+  action?: ToastAction;
 }
 
 interface ToastContextType {
-  show: (message: string, tone?: ToastTone, durationMs?: number) => void;
-  success: (message: string, durationMs?: number) => void;
+  show: (message: string, tone?: ToastTone, durationMs?: number, action?: ToastAction) => void;
+  success: (message: string, durationMs?: number, action?: ToastAction) => void;
   error: (message: string, durationMs?: number) => void;
-  info: (message: string, durationMs?: number) => void;
+  info: (message: string, durationMs?: number, action?: ToastAction) => void;
 }
 
 const ToastContext = createContext<ToastContextType | null>(null);
@@ -27,24 +33,24 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setToasts(prev => prev.filter(t => t.id !== id));
   }, []);
 
-  const show = useCallback((message: string, tone: ToastTone = 'info', durationMs = 3400) => {
+  const show = useCallback((message: string, tone: ToastTone = 'info', durationMs = 3400, action?: ToastAction) => {
     const id = nextId.current++;
-    setToasts(prev => [...prev.slice(-2), { id, message, tone }]);
+    setToasts(prev => [...prev.slice(-2), { id, message, tone, action }]);
     window.setTimeout(() => {
       setToasts(prev => prev.filter(t => t.id !== id));
     }, durationMs);
   }, []);
 
-  const success = useCallback((message: string, durationMs?: number) => {
-    show(message, 'success', durationMs);
+  const success = useCallback((message: string, durationMs?: number, action?: ToastAction) => {
+    show(message, 'success', durationMs, action);
   }, [show]);
 
   const error = useCallback((message: string, durationMs = 4600) => {
     show(message, 'error', durationMs);
   }, [show]);
 
-  const info = useCallback((message: string, durationMs?: number) => {
-    show(message, 'info', durationMs);
+  const info = useCallback((message: string, durationMs?: number, action?: ToastAction) => {
+    show(message, 'info', durationMs, action);
   }, [show]);
 
   return (
@@ -71,7 +77,20 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                   className={`pointer-events-auto flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border shadow-lg text-sm font-medium ${toneCls}`}
                 >
                   <Icon className="w-4 h-4 shrink-0 opacity-90" />
-                  <span className="flex-1 leading-snug">{item.message}</span>
+                  <span className="flex-1 leading-snug break-words min-w-0">{item.message}</span>
+                  {item.action && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const fn = item.action?.onClick;
+                        dismiss(item.id);
+                        fn?.();
+                      }}
+                      className="min-h-[36px] px-3 rounded-lg bg-white/20 hover:bg-white/30 active:bg-white/35 text-white text-xs font-semibold transition-colors shrink-0 cursor-pointer"
+                    >
+                      {item.action.label}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => dismiss(item.id)}
