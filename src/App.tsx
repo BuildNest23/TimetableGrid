@@ -12,15 +12,18 @@ import { HelpModal } from './components/HelpModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 
 import { DashboardView } from './views/DashboardView';
+import { MyScheduleView } from './views/MyScheduleView';
 import { TimetableEditorView } from './views/TimetableEditorView';
 import { ViewTimetablesView } from './views/ViewTimetablesView';
 import { StaffHubView } from './views/StaffHubView';
 import { SchoolSetupView } from './views/SchoolSetupView';
 import { MasterDataView } from './views/MasterDataView';
 import { PrintStudioView } from './views/PrintStudioView';
+import { isAndroidPeriodAlertsAvailable, loadMyTeacherPrefs, syncPeriodAlerts } from './utils/periodAlerts';
 
 const TAB_TITLES: Record<ActiveTab, string> = {
   dashboard: 'Dashboard',
+  my: 'My Schedule',
   editor: 'Timetable Editor',
   views: 'View Timetables',
   substitute: 'Substitute Board',
@@ -47,13 +50,24 @@ const AppContent: React.FC = () => {
   // Set only when jumping in from the Dashboard; the Substitute board saves its own absent list per date.
   const [substituteTeacher, setSubstituteTeacher] = useState<string | undefined>(undefined);
   const [isHelpOpen, setIsHelpOpen] = useState<boolean>(false);
-  const { undo, redo } = useTimetable();
+  const { data, undo, redo } = useTimetable();
   const toast = useToast();
 
   // Configure native Android StatusBar (solid forest green, non-overlapping)
   useEffect(() => {
     void initNativeStatusBar();
   }, []);
+
+  // Keep Android period alerts silently synced whenever timetable, timings, or Friday schedule changes
+  useEffect(() => {
+    if (!isAndroidPeriodAlertsAvailable()) return;
+    const prefs = loadMyTeacherPrefs();
+    if (!prefs.notificationsEnabled) return;
+    const timer = window.setTimeout(() => {
+      void syncPeriodAlerts(data, prefs);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [data]);
 
   // Phone Back button: closes popups first, navigates back between views, double-back on Home to exit.
   useEffect(() => {
@@ -121,6 +135,7 @@ const AppContent: React.FC = () => {
         <main className="flex-1 w-full max-w-[1440px] mx-auto px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-[calc(84px+env(safe-area-inset-bottom,0px))] lg:pb-12 min-w-0">
           <ErrorBoundary>
             {activeTab === 'dashboard' && <DashboardView onNavigate={handleSelectTab} />}
+            {activeTab === 'my' && <MyScheduleView onNavigate={handleSelectTab} />}
             {activeTab === 'editor' && (
               <TimetableEditorView
                 initialJump={editorJump}

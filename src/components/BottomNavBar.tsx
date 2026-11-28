@@ -5,6 +5,7 @@ import {
   CalendarClock,
   TableProperties,
   UserCheck,
+  UserCircle,
   Menu,
   Settings,
   BookOpen,
@@ -35,6 +36,7 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({ currentTab, onSelect
   ];
 
   const moreTabs = [
+    { id: 'my' as ActiveTab, label: 'My Schedule', icon: UserCircle, desc: 'Your personal classes & Android period alerts' },
     { id: 'printstudio' as ActiveTab, label: 'Print Studio', icon: Printer, desc: 'A4 preview, font scaling & multi-page layouts' },
     { id: 'master' as ActiveTab, label: 'Master Data', icon: BookOpen, desc: 'Teachers, subjects & class rosters' },
     { id: 'settings' as ActiveTab, label: 'School Setup', icon: Settings, desc: 'Periods, timings, backup & validation' },
@@ -98,7 +100,7 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({ currentTab, onSelect
 
           <div>
             <div className="px-3 mb-2 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#7C7A72] dark:text-[#82817A]">
-              Administration
+              Personal &amp; Admin
             </div>
             <div className="space-y-1">
               {moreTabs.map(tab => {
@@ -224,7 +226,7 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({ currentTab, onSelect
 
               <div className="flex items-center justify-between px-5 py-2.5 border-b border-[#E2DFD7] dark:border-[#2D302A]">
                 <h3 className="text-base font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">
-                  Administration
+                  More
                 </h3>
                 <button
                   type="button"

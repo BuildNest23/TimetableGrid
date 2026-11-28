@@ -811,6 +811,611 @@ public class TimetablePrintPlugin extends Plugin {
 );
 
 fs.writeFileSync(
+  path.join(javaPkgDir, 'PeriodAlertScheduler.java'),
+  `package com.timetablegrid.app;
+
+import android.app.AlarmManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
+import androidx.core.content.ContextCompat;
+import java.util.Calendar;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+public final class PeriodAlertScheduler {
+
+    public static final String PREFS_NAME = "TimetableGridPeriodAlerts";
+    public static final String KEY_ENABLED = "alerts_enabled";
+    public static final String KEY_ALERTS_JSON = "alerts_json";
+    public static final String CHANNEL_ID = "timetable_period_alerts";
+    public static final String CHANNEL_NAME = "Period Alerts";
+    public static final String ACTION_PERIOD_ALERT = "com.timetablegrid.app.ACTION_PERIOD_ALERT";
+    public static final String PERMISSION_POST_NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS";
+
+    private PeriodAlertScheduler() {}
+
+    public static void ensureNotificationChannel(Context context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) {
+                return;
+            }
+            NotificationChannel existing = manager.getNotificationChannel(CHANNEL_ID);
+            if (existing == null) {
+                NotificationChannel channel = new NotificationChannel(
+                    CHANNEL_ID,
+                    CHANNEL_NAME,
+                    NotificationManager.IMPORTANCE_HIGH
+                );
+                channel.setDescription("Notifies you when your school period is starting with class and subject details.");
+                channel.enableVibration(true);
+                channel.enableLights(true);
+                channel.setLightColor(0xFF1B4D3E);
+                channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                manager.createNotificationChannel(channel);
+            }
+        }
+    }
+
+    public static boolean isNotificationPermissionGranted(Context context) {
+        boolean channelEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled();
+        if (Build.VERSION.SDK_INT >= 33) {
+            return channelEnabled &&
+                ContextCompat.checkSelfPermission(context, PERMISSION_POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+        }
+        return channelEnabled;
+    }
+
+    public static boolean canScheduleExactAlarms(Context context) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+            return am != null && am.canScheduleExactAlarms();
+        }
+        return true;
+    }
+
+    public static boolean isEnabled(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        return prefs.getBoolean(KEY_ENABLED, false);
+    }
+
+    public static int getStoredAlertCount(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (!prefs.getBoolean(KEY_ENABLED, false)) {
+            return 0;
+        }
+        String raw = prefs.getString(KEY_ALERTS_JSON, "[]");
+        try {
+            return new JSONArray(raw).length();
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    public static long computeNextTriggerMillis(int calendarDayOfWeek, int hour, int minute, long nowMillis) {
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(nowMillis);
+        cal.set(Calendar.DAY_OF_WEEK, calendarDayOfWeek);
+        cal.set(Calendar.HOUR_OF_DAY, hour);
+        cal.set(Calendar.MINUTE, minute);
+        cal.set(Calendar.SECOND, 0);
+        cal.set(Calendar.MILLISECOND, 0);
+
+        if (cal.getTimeInMillis() <= nowMillis + 5000L) {
+            cal.add(Calendar.WEEK_OF_YEAR, 1);
+        }
+        return cal.getTimeInMillis();
+    }
+
+    private static PendingIntent buildAlarmPendingIntent(
+        Context context,
+        int id,
+        int calendarDayOfWeek,
+        int hour,
+        int minute,
+        String title,
+        String body,
+        String bigText,
+        String subText
+    ) {
+        Intent intent = new Intent(context, PeriodAlertReceiver.class);
+        intent.setAction(ACTION_PERIOD_ALERT);
+        intent.putExtra("id", id);
+        intent.putExtra("calendarDayOfWeek", calendarDayOfWeek);
+        intent.putExtra("hour", hour);
+        intent.putExtra("minute", minute);
+        intent.putExtra("title", title != null ? title : "Period Alert");
+        intent.putExtra("body", body != null ? body : "");
+        intent.putExtra("bigText", bigText != null ? bigText : "");
+        intent.putExtra("subText", subText != null ? subText : "");
+
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        return PendingIntent.getBroadcast(context, id, intent, flags);
+    }
+
+    public static void cancelExistingAlarms(Context context) {
+        AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        if (alarmManager == null) {
+            return;
+        }
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String raw = prefs.getString(KEY_ALERTS_JSON, "[]");
+        try {
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject item = arr.optJSONObject(i);
+                if (item == null) continue;
+                int id = item.optInt("id", -1);
+                if (id < 0) continue;
+                Intent intent = new Intent(context, PeriodAlertReceiver.class);
+                intent.setAction(ACTION_PERIOD_ALERT);
+                int flags = PendingIntent.FLAG_NO_CREATE;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    flags |= PendingIntent.FLAG_IMMUTABLE;
+                }
+                PendingIntent existing = PendingIntent.getBroadcast(context, id, intent, flags);
+                if (existing != null) {
+                    alarmManager.cancel(existing);
+                    existing.cancel();
+                }
+            }
+        } catch (Exception ignored) {
+            // Ignore malformed prior JSON
+        }
+    }
+
+    public static boolean scheduleSingleAlarm(
+        Context context,
+        int id,
+        int calendarDayOfWeek,
+        int hour,
+        int minute,
+        String title,
+        String body,
+        String bigText,
+        String subText
+    ) {
+        if (calendarDayOfWeek < Calendar.SUNDAY || calendarDayOfWeek > Calendar.SATURDAY) {
+            return false;
+        }
+        if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+            return false;
+        }
+        AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        if (alarmManager == null) {
+            return false;
+        }
+
+        long triggerAt = computeNextTriggerMillis(calendarDayOfWeek, hour, minute, System.currentTimeMillis());
+        PendingIntent pi = buildAlarmPendingIntent(
+            context,
+            id,
+            calendarDayOfWeek,
+            hour,
+            minute,
+            title,
+            body,
+            bigText,
+            subText
+        );
+
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                if (alarmManager.canScheduleExactAlarms()) {
+                    alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                } else {
+                    alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+            } else {
+                alarmManager.setExact(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+            }
+            return true;
+        } catch (SecurityException se) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                } else {
+                    alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                }
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public static int saveAndSchedule(Context context, boolean enabled, JSONArray alerts) {
+        cancelExistingAlarms(context);
+
+        JSONArray safeAlerts = alerts != null ? alerts : new JSONArray();
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        prefs.edit()
+            .putBoolean(KEY_ENABLED, enabled)
+            .putString(KEY_ALERTS_JSON, enabled ? safeAlerts.toString() : "[]")
+            .apply();
+
+        if (!enabled) {
+            return 0;
+        }
+
+        ensureNotificationChannel(context);
+
+        int scheduled = 0;
+        for (int i = 0; i < safeAlerts.length(); i++) {
+            JSONObject obj = safeAlerts.optJSONObject(i);
+            if (obj == null) continue;
+            int id = obj.optInt("id", 1000 + i);
+            int dayOfWeek = obj.optInt("calendarDayOfWeek", -1);
+            int hour = obj.optInt("hour", -1);
+            int minute = obj.optInt("minute", -1);
+            String title = obj.optString("title", "Period Alert");
+            String body = obj.optString("body", "");
+            String bigText = obj.optString("bigText", body);
+            String subText = obj.optString("subText", "");
+            if (scheduleSingleAlarm(context, id, dayOfWeek, hour, minute, title, body, bigText, subText)) {
+                scheduled++;
+            }
+        }
+        return scheduled;
+    }
+
+    public static int rescheduleFromPrefs(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (!prefs.getBoolean(KEY_ENABLED, false)) {
+            return 0;
+        }
+        String raw = prefs.getString(KEY_ALERTS_JSON, "[]");
+        try {
+            JSONArray arr = new JSONArray(raw);
+            return saveAndSchedule(context, true, arr);
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    public static boolean showNotification(
+        Context context,
+        int id,
+        String title,
+        String body,
+        String bigText,
+        String subText
+    ) {
+        ensureNotificationChannel(context);
+        if (!isNotificationPermissionGranted(context)) {
+            return false;
+        }
+
+        Intent launchIntent = new Intent(context, MainActivity.class);
+        launchIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            piFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent contentIntent = PendingIntent.getActivity(context, id, launchIntent, piFlags);
+
+        String resolvedTitle = (title != null && !title.trim().isEmpty()) ? title : "Period Alert";
+        String resolvedBody = body != null ? body : "";
+        String resolvedBig = (bigText != null && !bigText.trim().isEmpty()) ? bigText : resolvedBody;
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setColor(0xFF1B4D3E)
+            .setContentTitle(resolvedTitle)
+            .setContentText(resolvedBody)
+            .setStyle(new NotificationCompat.BigTextStyle().bigText(resolvedBig))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setAutoCancel(true)
+            .setContentIntent(contentIntent);
+
+        if (subText != null && !subText.trim().isEmpty()) {
+            builder.setSubText(subText);
+        }
+
+        try {
+            NotificationManagerCompat.from(context).notify(id, builder.build());
+            return true;
+        } catch (SecurityException ignored) {
+            return false;
+        }
+    }
+}
+`
+);
+
+fs.writeFileSync(
+  path.join(javaPkgDir, 'PeriodAlertReceiver.java'),
+  `package com.timetablegrid.app;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+
+public class PeriodAlertReceiver extends BroadcastReceiver {
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        if (context == null || intent == null) {
+            return;
+        }
+        if (!PeriodAlertScheduler.isEnabled(context)) {
+            return;
+        }
+
+        int id = intent.getIntExtra("id", 1000);
+        int calendarDayOfWeek = intent.getIntExtra("calendarDayOfWeek", -1);
+        int hour = intent.getIntExtra("hour", -1);
+        int minute = intent.getIntExtra("minute", -1);
+        String title = intent.getStringExtra("title");
+        String body = intent.getStringExtra("body");
+        String bigText = intent.getStringExtra("bigText");
+        String subText = intent.getStringExtra("subText");
+
+        PeriodAlertScheduler.showNotification(context, id, title, body, bigText, subText);
+
+        // Arm the same period alert for next week
+        if (calendarDayOfWeek > 0 && hour >= 0 && minute >= 0) {
+            PeriodAlertScheduler.scheduleSingleAlarm(
+                context,
+                id,
+                calendarDayOfWeek,
+                hour,
+                minute,
+                title,
+                body,
+                bigText,
+                subText
+            );
+        }
+    }
+}
+`
+);
+
+fs.writeFileSync(
+  path.join(javaPkgDir, 'PeriodAlertBootReceiver.java'),
+  `package com.timetablegrid.app;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+
+public class PeriodAlertBootReceiver extends BroadcastReceiver {
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        if (context == null || intent == null) {
+            return;
+        }
+        String action = intent.getAction();
+        if (
+            Intent.ACTION_BOOT_COMPLETED.equals(action) ||
+            Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action) ||
+            Intent.ACTION_TIME_CHANGED.equals(action) ||
+            Intent.ACTION_TIMEZONE_CHANGED.equals(action) ||
+            Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
+        ) {
+            PeriodAlertScheduler.rescheduleFromPrefs(context);
+        }
+    }
+}
+`
+);
+
+fs.writeFileSync(
+  path.join(javaPkgDir, 'TimetableAlertsPlugin.java'),
+  `package com.timetablegrid.app;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
+import org.json.JSONArray;
+
+@CapacitorPlugin(
+    name = "TimetableAlerts",
+    permissions = {
+        @Permission(alias = "notifications", strings = { PeriodAlertScheduler.PERMISSION_POST_NOTIFICATIONS })
+    }
+)
+public class TimetableAlertsPlugin extends Plugin {
+
+    @PluginMethod
+    public void getStatus(PluginCall call) {
+        Context context = getContext();
+        if (context == null) {
+            call.reject("Context unavailable");
+            return;
+        }
+        JSObject ret = new JSObject();
+        ret.put("notificationsGranted", PeriodAlertScheduler.isNotificationPermissionGranted(context));
+        ret.put("exactAlarmAllowed", PeriodAlertScheduler.canScheduleExactAlarms(context));
+        ret.put("apiLevel", Build.VERSION.SDK_INT);
+        ret.put("enabled", PeriodAlertScheduler.isEnabled(context));
+        ret.put("scheduledCount", PeriodAlertScheduler.getStoredAlertCount(context));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void requestPermission(PluginCall call) {
+        Context context = getContext();
+        if (context == null) {
+            call.reject("Context unavailable");
+            return;
+        }
+
+        PeriodAlertScheduler.ensureNotificationChannel(context);
+
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (PeriodAlertScheduler.isNotificationPermissionGranted(context)) {
+                JSObject ret = new JSObject();
+                ret.put("granted", true);
+                ret.put("exactAlarmAllowed", PeriodAlertScheduler.canScheduleExactAlarms(context));
+                call.resolve(ret);
+                return;
+            }
+            requestPermissionForAlias("notifications", call, "notificationsPermissionCallback");
+            return;
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("granted", PeriodAlertScheduler.isNotificationPermissionGranted(context));
+        ret.put("exactAlarmAllowed", PeriodAlertScheduler.canScheduleExactAlarms(context));
+        call.resolve(ret);
+    }
+
+    @PermissionCallback
+    private void notificationsPermissionCallback(PluginCall call) {
+        Context context = getContext();
+        boolean granted = context != null && PeriodAlertScheduler.isNotificationPermissionGranted(context);
+        if (!granted && getPermissionState("notifications") == PermissionState.GRANTED && context != null) {
+            granted = PeriodAlertScheduler.isNotificationPermissionGranted(context);
+        }
+        JSObject ret = new JSObject();
+        ret.put("granted", granted);
+        ret.put("exactAlarmAllowed", context != null && PeriodAlertScheduler.canScheduleExactAlarms(context));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void syncSchedule(PluginCall call) {
+        Context context = getContext();
+        if (context == null) {
+            call.reject("Context unavailable");
+            return;
+        }
+        boolean enabled = call.getBoolean("enabled", false);
+        JSArray jsAlerts = call.getArray("alerts");
+        JSONArray alerts = jsAlerts != null ? jsAlerts : new JSONArray();
+
+        int scheduledCount = PeriodAlertScheduler.saveAndSchedule(context, enabled, alerts);
+
+        JSObject ret = new JSObject();
+        ret.put("scheduledCount", scheduledCount);
+        ret.put("exactAlarmAllowed", PeriodAlertScheduler.canScheduleExactAlarms(context));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void cancelAll(PluginCall call) {
+        Context context = getContext();
+        if (context == null) {
+            call.reject("Context unavailable");
+            return;
+        }
+        PeriodAlertScheduler.saveAndSchedule(context, false, new JSONArray());
+        JSObject ret = new JSObject();
+        ret.put("scheduledCount", 0);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void sendTestNotification(PluginCall call) {
+        Context context = getContext();
+        if (context == null) {
+            call.reject("Context unavailable");
+            return;
+        }
+        String title = call.getString("title", "Period Alert Test");
+        String body = call.getString("body", "Period notifications are active on your device.");
+        String bigText = call.getString("bigText", body);
+        String subText = call.getString("subText", "TimetableGrid Test");
+
+        boolean shown = PeriodAlertScheduler.showNotification(context, 9901, title, body, bigText, subText);
+        JSObject ret = new JSObject();
+        ret.put("shown", shown);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void openExactAlarmSettings(PluginCall call) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Activity unavailable");
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            try {
+                Intent intent;
+                if (Build.VERSION.SDK_INT >= 31) {
+                    intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM);
+                    intent.setData(Uri.parse("package:" + activity.getPackageName()));
+                } else {
+                    intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                    intent.setData(Uri.parse("package:" + activity.getPackageName()));
+                }
+                activity.startActivity(intent);
+                call.resolve();
+            } catch (Exception ex) {
+                try {
+                    Intent fallback = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                    fallback.setData(Uri.parse("package:" + activity.getPackageName()));
+                    activity.startActivity(fallback);
+                    call.resolve();
+                } catch (Exception inner) {
+                    call.reject("Could not open alarm settings: " + inner.getMessage(), inner);
+                }
+            }
+        });
+    }
+
+    @PluginMethod
+    public void openNotificationSettings(PluginCall call) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Activity unavailable");
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            try {
+                Intent intent;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                    intent.putExtra(Settings.EXTRA_APP_PACKAGE, activity.getPackageName());
+                } else {
+                    intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                    intent.setData(Uri.parse("package:" + activity.getPackageName()));
+                }
+                activity.startActivity(intent);
+                call.resolve();
+            } catch (Exception ex) {
+                call.reject("Could not open notification settings: " + ex.getMessage(), ex);
+            }
+        });
+    }
+}
+`
+);
+
+fs.writeFileSync(
   path.join(javaPkgDir, 'MainActivity.java'),
   `package com.timetablegrid.app;
 
@@ -823,12 +1428,71 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         WebView.enableSlowWholeDocumentDraw();
         registerPlugin(TimetablePrintPlugin.class);
+        registerPlugin(TimetableAlertsPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }
 `
 );
 
-console.log('TimetableGrid Android icons, theme, native print, and Downloads/TimetableGrid export plugin configured successfully.');
+// Idempotently patch AndroidManifest.xml with period alert permissions and broadcast receivers
+const manifestPath = path.resolve('android', 'app', 'src', 'main', 'AndroidManifest.xml');
+if (fs.existsSync(manifestPath)) {
+  let manifest = fs.readFileSync(manifestPath, 'utf8');
+
+  const requiredPermissions = [
+    'android.permission.POST_NOTIFICATIONS',
+    'android.permission.SCHEDULE_EXACT_ALARM',
+    'android.permission.RECEIVE_BOOT_COMPLETED',
+  ];
+
+  const missingPermissions = requiredPermissions
+    .filter(perm => !manifest.includes(perm))
+    .map(perm => `    <uses-permission android:name="${perm}" />`);
+
+  if (missingPermissions.length > 0 && manifest.includes('<application')) {
+    manifest = manifest.replace(
+      '<application',
+      `${missingPermissions.join('\n')}\n\n    <application`
+    );
+  }
+
+  const receiverBlocks = [];
+  if (!manifest.includes('PeriodAlertReceiver')) {
+    receiverBlocks.push(
+      `        <receiver\n` +
+      `            android:name=".PeriodAlertReceiver"\n` +
+      `            android:exported="false" />`
+    );
+  }
+  if (!manifest.includes('PeriodAlertBootReceiver')) {
+    receiverBlocks.push(
+      `        <receiver\n` +
+      `            android:name=".PeriodAlertBootReceiver"\n` +
+      `            android:enabled="true"\n` +
+      `            android:exported="true">\n` +
+      `            <intent-filter>\n` +
+      `                <action android:name="android.intent.action.BOOT_COMPLETED" />\n` +
+      `                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />\n` +
+      `                <action android:name="android.intent.action.TIME_SET" />\n` +
+      `                <action android:name="android.intent.action.TIMEZONE_CHANGED" />\n` +
+      `                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />\n` +
+      `            </intent-filter>\n` +
+      `        </receiver>`
+    );
+  }
+
+  if (receiverBlocks.length > 0 && manifest.includes('</application>')) {
+    manifest = manifest.replace(
+      '</application>',
+      `${receiverBlocks.join('\n')}\n    </application>`
+    );
+  }
+
+  fs.writeFileSync(manifestPath, manifest, 'utf8');
+}
+
+console.log('TimetableGrid Android icons, theme, native print, Downloads/TimetableGrid export, and native Period Alerts plugin configured successfully.');
+
 
 

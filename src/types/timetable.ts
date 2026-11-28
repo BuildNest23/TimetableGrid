@@ -133,6 +133,7 @@ export const PRINT_SIZES: Record<string, { mult: number; label: string }> = {
 
 export type ActiveTab = 
   | 'dashboard'
+  | 'my'
   | 'settings'
   | 'master'
   | 'editor'
