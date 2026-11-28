@@ -24,6 +24,7 @@ import { useNow } from '../hooks/useNow';
 import { useBackClose } from '../hooks/useBackClose';
 import { dateKey } from '../utils/dates';
 import { getSchoolDayIndex } from '../utils/liveSchedule';
+import { formatPeriodsCompact } from '../utils/periodsDW';
 import {
   AlertLeadMinutes,
   MyTeacherPrefs,
@@ -124,6 +125,10 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = ({ onNavigate }) =>
   }, [prefs.teacherName, data.teachers]);
 
   const hasTimings = useMemo(() => hasAnyConfiguredPeriodTimings(data), [data]);
+  const fmtPeriods = useCallback(
+    (weekTotal: number) => formatPeriodsCompact(weekTotal, data.daysPerWeek, data.periodsDisplay),
+    [data.daysPerWeek, data.periodsDisplay]
+  );
 
   const updatePrefsAndSync = useCallback(
     async (
@@ -143,9 +148,9 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = ({ onNavigate }) =>
             if (res.scheduledCount === 0) {
               toast.info('Alerts enabled. Configure period timings in School Setup to arm reminders.');
             } else if (res.platform === 'android') {
-              toast.success(`${res.scheduledCount} weekly period alerts scheduled`);
+              toast.success(`Period alerts scheduled (${fmtPeriods(res.scheduledCount)})`);
             } else {
-              toast.success(`Alert preferences saved (${res.scheduledCount} weekly alerts ready for Android)`);
+              toast.success(`Alert preferences saved (${fmtPeriods(res.scheduledCount)} ready for Android)`);
             }
           } else {
             toast.info('Period notifications turned off');
@@ -155,7 +160,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = ({ onNavigate }) =>
         setIsSyncing(false);
       }
     },
-    [data, refreshNativeStatus, toast]
+    [data, fmtPeriods, refreshNativeStatus, toast]
   );
 
   const handleSelectTeacher = useCallback(
@@ -381,7 +386,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = ({ onNavigate }) =>
                 if (item.incharge.length > 0) metaParts.push(`Incharge: ${item.incharge.join(', ')}`);
                 if (item.info?.desig) metaParts.push(item.info.desig);
                 else if (item.info?.rank) metaParts.push(item.info.rank);
-                metaParts.push(`${item.weeklyPeriods} periods/wk`);
+                metaParts.push(fmtPeriods(item.weeklyPeriods));
 
                 return (
                   <button
@@ -417,7 +422,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = ({ onNavigate }) =>
   if (inchargeClasses.length > 0) profileMeta.push(`Incharge: ${inchargeClasses.join(', ')}`);
   if (activeTeacherInfo?.desig) profileMeta.push(activeTeacherInfo.desig);
   else if (activeTeacherInfo?.rank) profileMeta.push(activeTeacherInfo.rank);
-  profileMeta.push(`${weeklyStats.weeklyPeriods} periods/wk`);
+  profileMeta.push(fmtPeriods(weeklyStats.weeklyPeriods));
   profileMeta.push(`${weeklyStats.uniqueClasses.length} ${weeklyStats.uniqueClasses.length === 1 ? 'class' : 'classes'}`);
 
   const currentActivePeriodIndex =
@@ -845,7 +850,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = ({ onNavigate }) =>
                 <div className="text-xs text-[#7C7A72] dark:text-[#82817A] tabular-nums">
                   {prefs.notificationsEnabled
                     ? hasTimings
-                      ? `${plannedAlerts.length} weekly ${plannedAlerts.length === 1 ? 'alert' : 'alerts'} active`
+                      ? `Active · ${fmtPeriods(plannedAlerts.length)}`
                       : 'Waiting for period timings'
                     : 'Off on this device'}
                 </div>
@@ -1015,14 +1020,14 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = ({ onNavigate }) =>
             </button>
           </section>
 
-          {/* Weekly Classes Overview Card */}
+          {/* Classes Overview Card */}
           <section className="bg-white dark:bg-[#1A1C19] rounded-2xl border border-[#E2DFD7] dark:border-[#2D302A] overflow-hidden">
             <div className="px-5 py-3.5 border-b border-[#E2DFD7] dark:border-[#2D302A] flex items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-[#1C1D1A] dark:text-[#ECEBE6] tracking-tight">
-                My Classes This Week
+                My Classes
               </h3>
               <span className="text-xs text-[#7C7A72] dark:text-[#82817A] tabular-nums">
-                {weeklyStats.weeklyPeriods} periods · {weeklyStats.uniqueClasses.length}{' '}
+                {fmtPeriods(weeklyStats.weeklyPeriods)} · {weeklyStats.uniqueClasses.length}{' '}
                 {weeklyStats.uniqueClasses.length === 1 ? 'class' : 'classes'}
               </span>
             </div>
@@ -1047,7 +1052,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = ({ onNavigate }) =>
                       </div>
                     </div>
                     <div className="text-xs font-bold text-[#1B4D3E] dark:text-[#6BB68E] tabular-nums shrink-0">
-                      {row.periodsPerWeek}/wk
+                      {fmtPeriods(row.periodsPerWeek)}
                     </div>
                   </div>
                 ))}
@@ -1130,7 +1135,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = ({ onNavigate }) =>
                     const isCurrent = item.name === activeTeacher;
                     const meta: string[] = [];
                     if (item.incharge.length > 0) meta.push(`Incharge: ${item.incharge.join(', ')}`);
-                    meta.push(`${item.weeklyPeriods} periods/wk`);
+                    meta.push(fmtPeriods(item.weeklyPeriods));
                     return (
                       <button
                         key={item.name}
