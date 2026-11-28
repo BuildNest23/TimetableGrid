@@ -1,6 +1,18 @@
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Printer } from '@capgo/capacitor-printer';
 import { PRINT_SIZES } from '../types/timetable';
+
+interface TimetablePrintPlugin {
+  printHtml(options: {
+    name: string;
+    html: string;
+    orientation: 'landscape' | 'portrait';
+    paperSize?: 'A4' | 'Letter' | 'Legal';
+    colorMode?: 'color' | 'monochrome';
+  }): Promise<void>;
+}
+
+const TimetablePrint = registerPlugin<TimetablePrintPlugin>('TimetablePrint');
 
 declare global {
   interface Window {
@@ -217,18 +229,40 @@ export function triggerPrint(
 ) {
   const cleanTitle = (options.title || '').replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim();
 
-  // 1. Native Android / iOS via Capacitor Printer plugin
+  // 1. Native Android / iOS via Capacitor
   if (Capacitor.isNativePlatform()) {
+    const jobName = cleanTitle || 'TimetableGrid';
+    const orientation: 'landscape' | 'portrait' =
+      options.orientation === 'portrait' ? 'portrait' : 'landscape';
     const fullStandaloneHtml = buildStandalonePrintDocument(htmlContent, {
       ...options,
-      title: cleanTitle || 'TimetableGrid'
+      orientation,
+      pageSize: options.pageSize || 'A4',
+      title: jobName
     });
-    void Printer.printHtml({
-      name: cleanTitle || 'TimetableGrid',
-      html: fullStandaloneHtml
-    }).catch(err => {
-      console.error('Native Capacitor print failed:', err);
-    });
+
+    const fallbackPrint = () =>
+      Printer.printHtml({
+        name: jobName,
+        html: fullStandaloneHtml
+      }).catch(err => {
+        console.error('Native Capacitor print failed:', err);
+      });
+
+    if (Capacitor.getPlatform() === 'android' && Capacitor.isPluginAvailable('TimetablePrint')) {
+      void TimetablePrint.printHtml({
+        name: jobName,
+        html: fullStandaloneHtml,
+        orientation,
+        paperSize: 'A4',
+        colorMode: 'color'
+      }).catch(err => {
+        console.warn('TimetablePrint plugin failed, falling back to Capacitor Printer:', err);
+        return fallbackPrint();
+      });
+    } else {
+      void fallbackPrint();
+    }
     return;
   }
 

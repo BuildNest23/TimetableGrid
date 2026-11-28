@@ -242,4 +242,138 @@ for (const { dir, w, h } of splashTargets) {
   }
 }
 
-console.log('TimetableGrid Android launcher icons and splash screens generated successfully.');
+// Generate native Android print plugin with explicit PrintAttributes (A4 + orientation + Color)
+const javaPkgDir = path.resolve('android', 'app', 'src', 'main', 'java', 'com', 'timetablegrid', 'app');
+fs.mkdirSync(javaPkgDir, { recursive: true });
+
+fs.writeFileSync(
+  path.join(javaPkgDir, 'TimetablePrintPlugin.java'),
+  `package com.timetablegrid.app;
+
+import android.app.Activity;
+import android.content.Context;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintJob;
+import android.print.PrintManager;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+@CapacitorPlugin(name = "TimetablePrint")
+public class TimetablePrintPlugin extends Plugin {
+
+    private WebView activePrintWebView;
+
+    @PluginMethod
+    public void printHtml(PluginCall call) {
+        final String html = call.getString("html");
+        if (html == null || html.isEmpty()) {
+            call.reject("Missing HTML content to print");
+            return;
+        }
+
+        final String name = call.getString("name", "TimetableGrid");
+        final String orientation = call.getString("orientation", "landscape");
+        final String paperSize = call.getString("paperSize", "A4");
+        final String colorMode = call.getString("colorMode", "color");
+
+        final Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Activity unavailable");
+            return;
+        }
+
+        activity.runOnUiThread(() -> {
+            try {
+                final WebView webView = new WebView(activity);
+                activePrintWebView = webView;
+
+                WebSettings settings = webView.getSettings();
+                settings.setJavaScriptEnabled(false);
+                settings.setAllowFileAccess(false);
+                settings.setAllowContentAccess(false);
+                settings.setLoadsImagesAutomatically(true);
+
+                final AtomicBoolean printed = new AtomicBoolean(false);
+                webView.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public void onPageFinished(WebView view, String url) {
+                        if (!printed.compareAndSet(false, true)) {
+                            return;
+                        }
+                        try {
+                            PrintManager printManager = (PrintManager) activity.getSystemService(Context.PRINT_SERVICE);
+                            if (printManager == null) {
+                                call.reject("Android PrintManager unavailable");
+                                return;
+                            }
+
+                            PrintAttributes.MediaSize baseSize = PrintAttributes.MediaSize.ISO_A4;
+                            if ("Letter".equalsIgnoreCase(paperSize)) {
+                                baseSize = PrintAttributes.MediaSize.NA_LETTER;
+                            } else if ("Legal".equalsIgnoreCase(paperSize)) {
+                                baseSize = PrintAttributes.MediaSize.NA_LEGAL;
+                            }
+
+                            PrintAttributes.MediaSize orientedSize = "portrait".equalsIgnoreCase(orientation)
+                                ? baseSize.asPortrait()
+                                : baseSize.asLandscape();
+
+                            int resolvedColorMode = "monochrome".equalsIgnoreCase(colorMode)
+                                ? PrintAttributes.COLOR_MODE_MONOCHROME
+                                : PrintAttributes.COLOR_MODE_COLOR;
+
+                            PrintAttributes attributes = new PrintAttributes.Builder()
+                                .setMediaSize(orientedSize)
+                                .setColorMode(resolvedColorMode)
+                                .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
+                                .build();
+
+                            PrintDocumentAdapter adapter = view.createPrintDocumentAdapter(name);
+                            PrintJob job = printManager.print(name, adapter, attributes);
+                            if (job == null) {
+                                call.reject("Failed to open Android print dialog");
+                                return;
+                            }
+                            call.resolve();
+                        } catch (Exception ex) {
+                            call.reject("Android print error: " + ex.getMessage(), ex);
+                        }
+                    }
+                });
+
+                webView.loadDataWithBaseURL("about:blank", html, "text/html", "UTF-8", null);
+            } catch (Exception ex) {
+                call.reject("Failed to prepare print view: " + ex.getMessage(), ex);
+            }
+        });
+    }
+}
+`
+);
+
+fs.writeFileSync(
+  path.join(javaPkgDir, 'MainActivity.java'),
+  `package com.timetablegrid.app;
+
+import android.os.Bundle;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(TimetablePrintPlugin.class);
+        super.onCreate(savedInstanceState);
+    }
+}
+`
+);
+
+console.log('TimetableGrid Android icons, theme, and native print plugin configured successfully.');
+
