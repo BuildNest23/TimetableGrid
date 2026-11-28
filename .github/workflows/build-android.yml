@@ -46,6 +46,9 @@ jobs:
           fi
           npx cap sync android
 
+      - name: Generate TimetableGrid Android icons and splash
+        run: node scripts/generate-android-icons.js
+
       - name: Accept Android SDK licenses
         run: |
           SDK_MANAGER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
