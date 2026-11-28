@@ -215,7 +215,7 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({ currentTab, onSelect
               role="dialog"
               aria-modal="true"
               aria-label="More sections"
-              className="w-full bg-white dark:bg-[#1A1C19] rounded-t-2xl border-t border-[#E2DFD7] dark:border-[#2D302A] pb-safe shadow-2xl overflow-hidden"
+              className="w-full max-w-full max-h-[90dvh] flex flex-col bg-white dark:bg-[#1A1C19] rounded-t-2xl border-t border-[#E2DFD7] dark:border-[#2D302A] pb-safe shadow-2xl overflow-hidden"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="pt-2.5 pb-1 flex justify-center">
@@ -236,7 +236,7 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({ currentTab, onSelect
                 </button>
               </div>
 
-              <div className="p-3 space-y-1 max-h-[65vh] overflow-y-auto">
+              <div className="p-3 space-y-1 flex-1 max-h-[65dvh] overflow-y-auto">
                 {moreTabs.map(tab => {
                   const Icon = tab.icon;
                   const isActive = currentTab === tab.id;

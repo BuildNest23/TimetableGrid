@@ -916,7 +916,7 @@ export const ViewTimetablesView: React.FC = () => {
             <div
               role="dialog"
               aria-modal="true"
-              className="relative w-full max-w-xl max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2.5rem)] bg-white dark:bg-[#1A1C19] border border-[#E2DFD7] dark:border-[#2D302A] rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+              className="relative w-full max-w-[calc(100vw-16px)] sm:max-w-xl max-h-[90dvh] bg-white dark:bg-[#1A1C19] border border-[#E2DFD7] dark:border-[#2D302A] rounded-2xl shadow-2xl flex flex-col overflow-hidden"
             >
               {/* POPUP HEADER */}
               <div className="px-4 sm:px-5 py-3 border-b border-[#E2DFD7] dark:border-[#2D302A] flex items-center justify-between gap-2 shrink-0 bg-white dark:bg-[#1A1C19]">
@@ -1042,7 +1042,7 @@ export const ViewTimetablesView: React.FC = () => {
               )}
 
               {/* POPUP FOOTER ACTIONS & PREV/NEXT */}
-              <div className="px-4 sm:px-5 py-3 border-t border-[#E2DFD7] dark:border-[#2D302A] flex items-center justify-between gap-2 shrink-0 bg-white dark:bg-[#1A1C19]">
+              <div className="px-2.5 sm:px-5 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] border-t border-[#E2DFD7] dark:border-[#2D302A] flex items-center justify-between gap-1.5 sm:gap-2 shrink-0 bg-white dark:bg-[#1A1C19]">
                 <button
                   type="button"
                   onClick={() => prevItem && setPopupItem(prevItem)}
@@ -1054,12 +1054,12 @@ export const ViewTimetablesView: React.FC = () => {
                   <ChevronLeft className="w-5 h-5" />
                 </button>
 
-                <div className="flex items-center justify-center gap-2 flex-1 min-w-0">
+                <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 flex-1 min-w-0">
                   <button
                     type="button"
                     onClick={handlePrint}
                     disabled={isPrinting}
-                    className="min-h-[44px] px-3.5 rounded-xl bg-[#F6F5F1] dark:bg-[#222520] hover:bg-[#EFECE5] dark:hover:bg-[#2B2E28] border border-[#E2DFD7] dark:border-[#2D302A] text-[#1C1D1A] dark:text-[#ECEBE6] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                    className="min-h-[44px] px-2.5 sm:px-3.5 rounded-xl bg-[#F6F5F1] dark:bg-[#222520] hover:bg-[#EFECE5] dark:hover:bg-[#2B2E28] border border-[#E2DFD7] dark:border-[#2D302A] text-[#1C1D1A] dark:text-[#ECEBE6] text-xs font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
                   >
                     {isPrinting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Printer className="w-4 h-4" />}
                     <span>Print</span>
@@ -1069,7 +1069,7 @@ export const ViewTimetablesView: React.FC = () => {
                     type="button"
                     onClick={handleSaveImage}
                     disabled={isSavingImage}
-                    className="min-h-[44px] px-3.5 rounded-xl bg-[#F6F5F1] dark:bg-[#222520] hover:bg-[#EFECE5] dark:hover:bg-[#2B2E28] border border-[#E2DFD7] dark:border-[#2D302A] text-[#1C1D1A] dark:text-[#ECEBE6] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                    className="min-h-[44px] px-2.5 sm:px-3.5 rounded-xl bg-[#F6F5F1] dark:bg-[#222520] hover:bg-[#EFECE5] dark:hover:bg-[#2B2E28] border border-[#E2DFD7] dark:border-[#2D302A] text-[#1C1D1A] dark:text-[#ECEBE6] text-xs font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
                   >
                     {isSavingImage ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImageIcon className="w-4 h-4" />}
                     <span>PNG</span>
@@ -1079,7 +1079,7 @@ export const ViewTimetablesView: React.FC = () => {
                     type="button"
                     onClick={handleShare}
                     disabled={isSharing}
-                    className="min-h-[44px] px-4 rounded-xl bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] dark:hover:bg-[#5CA880] text-white dark:text-[#0B1610] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                    className="min-h-[44px] px-3 sm:px-4 rounded-xl bg-[#1B4D3E] hover:bg-[#153D31] dark:bg-[#4E9670] dark:hover:bg-[#5CA880] text-white dark:text-[#0B1610] text-xs font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
                   >
                     {isSharing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Share2 className="w-4 h-4" />}
                     <span>Share</span>

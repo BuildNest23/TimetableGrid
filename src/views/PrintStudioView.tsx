@@ -456,7 +456,7 @@ export const PrintStudioView: React.FC = () => {
                     key={opt.id}
                     type="button"
                     onClick={() => handleTypeChange(opt.id)}
-                    className={`min-h-[40px] px-2 rounded-lg text-xs font-semibold transition-colors text-center cursor-pointer ${
+                    className={`min-h-[44px] px-2 rounded-lg text-xs font-semibold transition-colors text-center cursor-pointer ${
                       type === opt.id ? segActive : segIdle
                     }`}
                   >
@@ -466,7 +466,7 @@ export const PrintStudioView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleTypeChange('allclasses')}
-                  className={`col-span-2 min-h-[40px] px-2.5 rounded-lg text-xs font-semibold transition-colors text-center cursor-pointer ${
+                  className={`col-span-2 min-h-[44px] px-2.5 rounded-lg text-xs font-semibold transition-colors text-center cursor-pointer ${
                     type === 'allclasses' ? segActive : segIdle
                   }`}
                 >
@@ -489,7 +489,7 @@ export const PrintStudioView: React.FC = () => {
                     key={opt.id}
                     type="button"
                     onClick={() => handleTypeChange(opt.id)}
-                    className={`min-h-[40px] px-2 rounded-lg text-xs font-semibold transition-colors text-center cursor-pointer ${
+                    className={`min-h-[44px] px-2 rounded-lg text-xs font-semibold transition-colors text-center cursor-pointer ${
                       type === opt.id ? segActive : segIdle
                     }`}
                   >
@@ -508,7 +508,7 @@ export const PrintStudioView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleTypeChange('teacherstrips')}
-                  className={`w-full min-h-[40px] px-2.5 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer ${
+                  className={`w-full min-h-[44px] px-2.5 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer ${
                     type === 'teacherstrips' ? segActive : segIdle
                   }`}
                 >
@@ -849,7 +849,7 @@ export const PrintStudioView: React.FC = () => {
         </div>
 
         {/* Stacked A4 paper sheets */}
-        <div className="space-y-6 pb-8 flex flex-col items-center">
+        <div className="space-y-6 pb-8 flex flex-col items-center w-full max-w-full overflow-hidden">
           {layoutResult.pages.map((page) => (
             <div
               key={page.pageNumber}
@@ -857,7 +857,7 @@ export const PrintStudioView: React.FC = () => {
                 width: pageWidthPx * previewScale,
                 height: pageHeightPx * previewScale,
               }}
-              className="relative transition-all duration-150"
+              className="relative max-w-full overflow-hidden transition-all duration-150"
             >
               <div
                 style={{

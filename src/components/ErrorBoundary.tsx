@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RefreshCw, Download } from 'lucide-react';
+import { saveOrShareBlob } from '../utils/nativeFiles';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -31,7 +32,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     window.location.reload();
   };
 
-  handleEmergencyBackup = () => {
+  handleEmergencyBackup = async () => {
     try {
       const raw = localStorage.getItem('universalTimetable');
       const scenarios = localStorage.getItem('utScenarios') || '{}';
@@ -47,15 +48,13 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
       const fileName = `timetablegrid-emergency-backup-${stamp}.txt`;
 
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      window.setTimeout(() => URL.revokeObjectURL(url), 2000);
-      this.setState({ notice: `Emergency backup downloaded (${fileName}).` });
+      const outcome = await saveOrShareBlob(blob, fileName, {
+        title: 'TimetableGrid Emergency Backup',
+        dialogTitle: 'Save Emergency Backup'
+      });
+      if (outcome !== 'cancelled') {
+        this.setState({ notice: `Emergency backup ready (${fileName}).` });
+      }
     } catch (e) {
       this.setState({ notice: `Could not create backup: ${(e as Error).message}` });
     }

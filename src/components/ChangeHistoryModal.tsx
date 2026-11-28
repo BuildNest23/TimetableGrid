@@ -162,7 +162,7 @@ export const ChangeHistoryModal: React.FC<ChangeHistoryModalProps> = ({ isOpen, 
         role="dialog"
         aria-modal="true"
         aria-label="Recent changes"
-        className="w-full sm:max-w-md h-[88vh] sm:h-auto sm:max-h-[85vh] flex flex-col bg-white dark:bg-[#1A1C19] rounded-t-2xl sm:rounded-2xl shadow-2xl border-t sm:border border-[#E2DFD7] dark:border-[#2D302A] overflow-hidden"
+        className="w-full max-w-full sm:max-w-md h-[88dvh] max-h-[90dvh] sm:h-auto sm:max-h-[85dvh] flex flex-col bg-white dark:bg-[#1A1C19] rounded-t-2xl sm:rounded-2xl shadow-2xl border-t sm:border border-[#E2DFD7] dark:border-[#2D302A] overflow-hidden pb-safe"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="sm:hidden pt-2.5 pb-1 flex justify-center">

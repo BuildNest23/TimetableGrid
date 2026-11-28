@@ -64,7 +64,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={options.title || 'Confirm Action'}
-        className="w-full sm:max-w-sm bg-white dark:bg-[#1A1C19] rounded-t-2xl sm:rounded-2xl p-6 pb-safe shadow-2xl border-t sm:border border-[#E2DFD7] dark:border-[#2D302A]"
+        className="w-full max-w-full sm:max-w-sm max-h-[90dvh] overflow-y-auto bg-white dark:bg-[#1A1C19] rounded-t-2xl sm:rounded-2xl p-6 pb-safe shadow-2xl border-t sm:border border-[#E2DFD7] dark:border-[#2D302A]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start gap-3 mb-3">

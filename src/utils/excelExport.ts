@@ -1,5 +1,7 @@
+import { Capacitor } from '@capacitor/core';
 import { formatPeriodsDW, periodsHeading } from './periodsDW';
 import { TimetableData, DAY_NAMES, printYear } from '../types/timetable';
+import { bytesToBase64, shareNativeBase64File } from './nativeFiles';
 
 declare global {
   interface Window {
@@ -817,6 +819,16 @@ export async function exportTimetableToExcel(
     const stamp = new Date().toISOString().slice(0, 10);
     const schoolSlug = (data.schoolName || "school").trim().replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "") || "school";
     const fileName = `${schoolSlug}-timetable-${stamp}.xlsx`;
+
+    if (Capacitor.isNativePlatform()) {
+      await shareNativeBase64File({
+        base64Data: bytesToBase64(zipBytes),
+        fileName,
+        title: `${data.schoolName || "School"} Timetable (.xlsx)`,
+        dialogTitle: "Save or Share Excel Workbook"
+      });
+      return true;
+    }
 
     if (window.AndroidBackup && typeof window.AndroidBackup.saveBase64File === "function") {
       const reader = new FileReader();

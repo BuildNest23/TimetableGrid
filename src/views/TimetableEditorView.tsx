@@ -1607,7 +1607,7 @@ export const TimetableEditorView: React.FC<TimetableEditorViewProps> = ({ initia
               aria-modal="true"
               aria-label={`Quick edit ${quickClass[0]} Period ${data.periods[quickCell.pi]}`}
               onClick={e => e.stopPropagation()}
-              className="w-full sm:max-w-md max-h-[88vh] sm:max-h-full flex flex-col bg-white dark:bg-[#1A1C19] rounded-t-2xl sm:rounded-none sm:border-l border-t sm:border-t-0 border-[#E2DFD7] dark:border-[#2D302A] shadow-2xl overflow-hidden pb-safe"
+              className="w-full max-w-full sm:max-w-md max-h-[90dvh] sm:max-h-full flex flex-col bg-white dark:bg-[#1A1C19] rounded-t-2xl sm:rounded-none sm:border-l border-t sm:border-t-0 border-[#E2DFD7] dark:border-[#2D302A] shadow-2xl overflow-hidden pb-safe"
             >
               {/* Drawer Header with Prev/Next Period Stepping */}
               <div className="px-5 py-3.5 border-b border-[#E2DFD7] dark:border-[#2D302A] flex items-center justify-between gap-2">

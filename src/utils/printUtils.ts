@@ -1,3 +1,5 @@
+import { Capacitor } from '@capacitor/core';
+import { Printer } from '@capgo/capacitor-printer';
 import { PRINT_SIZES } from '../types/timetable';
 
 declare global {
@@ -8,19 +10,229 @@ declare global {
   }
 }
 
+export interface TriggerPrintOptions {
+  printSize?: 'xs' | 's' | 'm' | 'l' | 'xl';
+  orientation?: 'landscape' | 'portrait';
+  margin?: string;
+  pageSize?: string;
+  /** Descriptive name for the saved PDF / print job (browsers and the Android print job use this title). */
+  title?: string;
+}
+
 let activeCleanup: (() => void) | null = null;
 
+function escHtmlTitle(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Deduplicate any repeated data:image/... base64 <img> tags (such as a school logo
+ * repeated across multi-page timetables) into shared CSS rules so Android's
+ * WebView IPC bridge never gets overwhelmed or crashes on multi-page prints.
+ */
+export function deduplicateDataImages(html: string): { html: string; css: string } {
+  const imgTagRe = /<img\b([^>]*?)\bsrc=(["'])(data:image\/[^"']+)\2([^>]*?)\/?>/gi;
+  const counts = new Map<string, number>();
+
+  let m: RegExpExecArray | null;
+  while ((m = imgTagRe.exec(html)) !== null) {
+    const uri = m[3];
+    counts.set(uri, (counts.get(uri) || 0) + 1);
+  }
+
+  const repeated = new Map<string, string>();
+  const cssRules: string[] = [];
+  let idx = 0;
+
+  counts.forEach((count, uri) => {
+    if (count > 1) {
+      const cls = `ut-dedup-img-${idx++}`;
+      repeated.set(uri, cls);
+      const safeUri = uri.replace(/["\\\n\r]/g, '');
+      cssRules.push(
+        `.${cls} { display: inline-block; background-image: url("${safeUri}"); background-size: contain; background-repeat: no-repeat; background-position: left center; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }`,
+        `.doc .logo.${cls} { background-position: center; }`
+      );
+    }
+  });
+
+  if (repeated.size === 0) {
+    return { html, css: '' };
+  }
+
+  imgTagRe.lastIndex = 0;
+  const replacedHtml = html.replace(imgTagRe, (full, before: string, _quote: string, uri: string, after: string) => {
+    const dedupCls = repeated.get(uri);
+    if (!dedupCls) return full;
+
+    const attrs = `${before} ${after}`;
+    const classMatch = attrs.match(/\bclass=(["'])([^"']*)\1/i);
+    const styleMatch = attrs.match(/\bstyle=(["'])([^"']*)\1/i);
+
+    const existingClasses = classMatch ? classMatch[2].trim() : '';
+    const mergedClass = existingClasses ? `${existingClasses} ${dedupCls}` : dedupCls;
+
+    let styleStr = styleMatch ? styleMatch[2].trim() : '';
+    const hasExplicitWidth = /(?:^|;)\s*width\s*:/i.test(styleStr);
+    const hasExplicitHeight = /(?:^|;)\s*height\s*:/i.test(styleStr);
+    const hasLogoClass = /\blogo\b/.test(existingClasses);
+
+    if (!hasLogoClass) {
+      const maxW = styleStr.match(/max-width\s*:\s*([^;]+)/i)?.[1]?.trim();
+      const maxH = styleStr.match(/max-height\s*:\s*([^;]+)/i)?.[1]?.trim();
+      const extra: string[] = [];
+      if (!hasExplicitWidth) extra.push(`width:${maxW || '120px'}`);
+      if (!hasExplicitHeight) extra.push(`height:${maxH || '78px'}`);
+      if (extra.length) {
+        styleStr = styleStr ? `${styleStr.replace(/;$/, '')};${extra.join(';')};` : `${extra.join(';')};`;
+      }
+    }
+
+    const styleAttr = styleStr ? ` style="${styleStr.replace(/"/g, '&quot;')}"` : '';
+    return `<span role="img" aria-label="" class="${mergedClass}"${styleAttr}></span>`;
+  });
+
+  return { html: replacedHtml, css: cssRules.join('\n') };
+}
+
+/**
+ * Build a complete standalone HTML5 print document with @page rules,
+ * all active print CSS inlined, exact color-adjust flags, and deduplicated
+ * base64 images for native Android printing via @capgo/capacitor-printer.
+ */
+export function buildStandalonePrintDocument(
+  htmlContent: string,
+  options: TriggerPrintOptions = {}
+): string {
+  const sizeKey = options.printSize;
+  const mult = sizeKey ? (PRINT_SIZES[sizeKey] || PRINT_SIZES.m).mult : 1;
+  const portrait = options.orientation === 'portrait';
+  const pageH = portrait ? '281mm' : '194mm';
+  const marginStr = options.margin !== undefined ? options.margin : '8mm';
+  const pageSize = options.pageSize || 'A4';
+  const docTitle = (options.title || 'TimetableGrid').replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim() || 'TimetableGrid';
+
+  const { html: bodyHtml, css: dedupCss } = deduplicateDataImages(htmlContent);
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escHtmlTitle(docTitle)}</title>
+  <style>
+    @page {
+      size: ${pageSize} ${portrait ? 'portrait' : 'landscape'};
+      margin: ${marginStr};
+    }
+    :root {
+      --page-h: ${pageH};
+      ${sizeKey ? `--mult: ${mult};` : ''}
+    }
+    *, *::before, *::after {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: auto;
+      background: #fff !important;
+      color: #000 !important;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      overflow: visible !important;
+    }
+    #printArea {
+      display: block !important;
+      width: 100% !important;
+      background: #fff !important;
+      color: #000 !important;
+      --page-h: ${pageH};
+      ${sizeKey ? `--mult: ${mult};` : ''}
+    }
+    .print-sheet {
+      background: #fff !important;
+      color: #000 !important;
+    }
+    .print-sheet th,
+    .print-sheet td {
+      border-top: none !important;
+      border-left: none !important;
+      border-right: none !important;
+      border-bottom: 0.5pt solid #000 !important;
+      padding: calc(1.8mm * var(--mult, 1)) calc(1.5mm * var(--mult, 1)) !important;
+      font-weight: 700 !important;
+      text-align: center !important;
+      vertical-align: middle !important;
+      word-break: break-word !important;
+      overflow-wrap: break-word !important;
+      white-space: normal !important;
+      line-height: 1.2 !important;
+      color: #000 !important;
+      background: #fff !important;
+    }
+    .print-sheet th {
+      border-top: 1.75pt solid #000 !important;
+      border-bottom: 1pt solid #000 !important;
+      border-left: none !important;
+      border-right: none !important;
+      background: #fff !important;
+      font-size: calc(9pt * var(--mult, 1)) !important;
+      text-transform: uppercase !important;
+      letter-spacing: 0.06em !important;
+    }
+    .print-sheet tbody th,
+    .print-sheet tbody td:first-child {
+      font-family: Georgia, 'Times New Roman', serif !important;
+      font-weight: 700 !important;
+      text-align: left !important;
+      border-bottom: 0.5pt solid #000 !important;
+    }
+    .print-sheet td {
+      font-size: calc(8.5pt * var(--mult, 1)) !important;
+    }
+    ${dedupCss}
+  </style>
+</head>
+<body>
+  <div id="printArea">${bodyHtml}</div>
+</body>
+</html>`;
+}
+
+/**
+ * Unified print entry point used by every print button across the app:
+ * - On native Android (Capacitor): prints a standalone HTML document via @capgo/capacitor-printer.
+ * - On web browsers: uses the existing offscreen #printArea + window.print() flow untouched.
+ */
 export function triggerPrint(
   htmlContent: string,
-  options: {
-    printSize?: 'xs' | 's' | 'm' | 'l' | 'xl';
-    orientation?: 'landscape' | 'portrait';
-    margin?: string;
-    pageSize?: string;
-    /** Descriptive name for the saved PDF / print job (browsers and the Android print job use the page title as the file name). */
-    title?: string;
-  } = {}
+  options: TriggerPrintOptions = {}
 ) {
+  const cleanTitle = (options.title || '').replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim();
+
+  // 1. Native Android / iOS via Capacitor Printer plugin
+  if (Capacitor.isNativePlatform()) {
+    const fullStandaloneHtml = buildStandalonePrintDocument(htmlContent, {
+      ...options,
+      title: cleanTitle || 'TimetableGrid'
+    });
+    void Printer.printHtml({
+      name: cleanTitle || 'TimetableGrid',
+      html: fullStandaloneHtml
+    }).catch(err => {
+      console.error('Native Capacitor print failed:', err);
+    });
+    return;
+  }
+
+  // 2. Web browser (keep existing offscreen #printArea + window.print() behavior untouched)
   const printArea = document.getElementById('printArea');
   if (!printArea) return;
 
@@ -35,7 +247,6 @@ export function triggerPrint(
   const marginStr = options.margin !== undefined ? options.margin : '8mm';
   const pageSize = options.pageSize || 'A4';
 
-  // Configure @page orientation, size, margin + height
   const styleId = 'dynamicPrintPage';
   let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
   if (!styleEl) {
@@ -74,9 +285,7 @@ export function triggerPrint(
   printArea.innerHTML = htmlContent;
   printArea.style.display = 'block';
 
-  // Name the saved file after what is being printed, then restore the app title afterwards.
   const originalTitle = document.title;
-  const cleanTitle = (options.title || '').replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim();
   if (cleanTitle) document.title = cleanTitle;
 
   const cleanup = () => {
@@ -91,17 +300,15 @@ export function triggerPrint(
   };
   activeCleanup = cleanup;
 
-  // Android bridge has no afterprint → long fallback
-  const isAndroid = !!(window.AndroidPrint && typeof window.AndroidPrint.printPage === 'function');
-  const fallbackMs = isAndroid ? 60000 : 5000;
+  const isLegacyAndroidBridge = !!(window.AndroidPrint && typeof window.AndroidPrint.printPage === 'function');
+  const fallbackMs = isLegacyAndroidBridge ? 60000 : 5000;
   const fallbackTimer = window.setTimeout(cleanup, fallbackMs);
   window.addEventListener('afterprint', cleanup);
 
-  // Give the browser 2 frames to lay out offscreen, then print
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
       try {
-        if (isAndroid) {
+        if (isLegacyAndroidBridge) {
           window.AndroidPrint!.printPage!();
         } else {
           window.print();

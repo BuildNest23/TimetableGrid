@@ -1,5 +1,7 @@
+import { Capacitor } from '@capacitor/core';
 import { formatPeriodsDW, periodsHeading } from './periodsDW';
 import { TimetableData, printYear } from '../types/timetable';
+import { saveOrShareBlob } from './nativeFiles';
 
 declare global {
   interface Window {
@@ -609,7 +611,13 @@ export async function shareOrDownloadCanvas(
   const blob = await new Promise<Blob | null>(res => canvas.toBlob(res, "image/png"));
   if (!blob) return false;
 
-  // 1. Android APK Bridge check
+  // 0. Native Capacitor Android/iOS Share Sheet
+  if (Capacitor.isNativePlatform()) {
+    const outcome = await saveOrShareBlob(blob, fileName, { title, dialogTitle: title });
+    return outcome !== "cancelled";
+  }
+
+  // 1. Legacy Android APK Bridge check
   if (window.AndroidShare && typeof window.AndroidShare.shareBase64Image === "function") {
     const reader = new FileReader();
     reader.onload = function () {

@@ -829,11 +829,22 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
     };
   };
 
-  const handleExportBackup = () => {
+  const handleExportBackup = async () => {
     const { json, jsonFileName } = buildBackupData();
     const blob = new Blob([json], { type: 'application/json' });
-    triggerBlobDownload(blob, jsonFileName);
-    toast.success(`Saved ${jsonFileName}`);
+    try {
+      const outcome = await triggerBlobDownload(blob, jsonFileName, {
+        title: `TimetableGrid Backup (${data.schoolName || 'School'})`
+      });
+      if (outcome === 'web-downloaded') {
+        toast.success(`Saved ${jsonFileName}`);
+      } else if (outcome === 'native-shared') {
+        toast.success(`Backup ready (${jsonFileName})`);
+      }
+    } catch (err) {
+      console.error('Backup export failed:', err);
+      toast.error('Could not export backup file.');
+    }
   };
 
   const handleShareBackup = async () => {

@@ -1,8 +1,10 @@
 import React, { createContext, useContext, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
+import { Capacitor } from '@capacitor/core';
 import { X, Copy, Download, MessageCircle, Share2, Check } from 'lucide-react';
 import { useBackClose } from '../hooks/useBackClose';
 import { useToast } from './ToastContext';
+import { saveOrShareBlob } from '../utils/nativeFiles';
 
 export interface ShareFallbackPayload {
   title: string;
@@ -46,15 +48,12 @@ interface ShareContextType {
 
 const ShareContext = createContext<ShareContextType | null>(null);
 
-export function triggerBlobDownload(blob: Blob, fileName: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+export function triggerBlobDownload(
+  blob: Blob,
+  fileName: string,
+  options?: { title?: string; text?: string }
+): Promise<'native-shared' | 'web-downloaded' | 'cancelled'> {
+  return saveOrShareBlob(blob, fileName, options);
 }
 
 export async function copyToClipboard(text: string): Promise<boolean> {
@@ -104,6 +103,17 @@ export const ShareProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const blob = await new Promise<Blob | null>(res => canvas.toBlob(res, 'image/png'));
     if (!blob) return false;
 
+    if (Capacitor.isNativePlatform()) {
+      const outcome = await saveOrShareBlob(blob, fileName, {
+        title: fileName.replace(/\.png$/i, ''),
+        dialogTitle: 'Save or Share PNG'
+      });
+      if (outcome === 'native-shared') {
+        toast.success(`Ready to save or share ${fileName}`);
+      }
+      return true;
+    }
+
     if (window.AndroidImage && typeof window.AndroidImage.saveBase64Image === 'function') {
       const reader = new FileReader();
       reader.onload = () => {
@@ -117,7 +127,7 @@ export const ShareProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return true;
     }
 
-    triggerBlobDownload(blob, fileName);
+    await triggerBlobDownload(blob, fileName);
     toast.success(`Saved ${fileName}`);
     return true;
   }, [toast]);
@@ -131,7 +141,17 @@ export const ShareProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const blob = await new Promise<Blob | null>(res => options.canvas.toBlob(res, 'image/png'));
     if (!blob) return false;
 
-    // 1. Android APK WebView Bridge
+    // 0. Native Capacitor Android/iOS Share Sheet
+    if (Capacitor.isNativePlatform()) {
+      const outcome = await saveOrShareBlob(blob, options.fileName, {
+        title: options.title,
+        text: options.fallbackText,
+        dialogTitle: options.title
+      });
+      return outcome !== 'cancelled';
+    }
+
+    // 1. Legacy Android APK WebView Bridge
     if (window.AndroidShare && typeof window.AndroidShare.shareBase64Image === 'function') {
       const reader = new FileReader();
       reader.onload = () => {
@@ -176,6 +196,16 @@ export const ShareProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }): Promise<void> => {
     const mime = options.mimeType || 'text/plain';
     const blob = new Blob([options.text], { type: mime });
+
+    if (Capacitor.isNativePlatform()) {
+      await saveOrShareBlob(blob, options.fileName, {
+        title: options.title,
+        text: options.subtitle || options.title,
+        dialogTitle: options.title
+      });
+      return;
+    }
+
     const file = new File([blob], options.fileName, { type: mime });
 
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -262,7 +292,7 @@ export const ShareProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               aria-modal="true"
               aria-label={payload.title}
               onClick={e => e.stopPropagation()}
-              className="w-full sm:max-w-md bg-white dark:bg-[#1A1C19] border-t sm:border border-[#E2DFD7] dark:border-[#2D302A] rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden pb-safe"
+              className="w-full max-w-full sm:max-w-md max-h-[90dvh] flex flex-col bg-white dark:bg-[#1A1C19] border-t sm:border border-[#E2DFD7] dark:border-[#2D302A] rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden pb-safe"
             >
               <div className="flex items-start justify-between gap-3 px-5 pt-5 pb-3 border-b border-[#E2DFD7] dark:border-[#2D302A]">
                 <div className="min-w-0">

@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { TimetableProvider, useTimetable } from './context/TimetableContext';
-import { ToastProvider } from './context/ToastContext';
+import { ToastProvider, useToast } from './context/ToastContext';
 import { ShareProvider } from './context/ShareContext';
 import { ActiveTab } from './types/timetable';
 import { useScrollRestore } from './hooks/usePersistentState';
 import { initBackNav, pushTabEntry } from './utils/backStack';
+import { initNativeStatusBar } from './utils/capacitorInit';
 import { TopAppBar } from './components/TopAppBar';
 import { BottomNavBar } from './components/BottomNavBar';
 import { HelpModal } from './components/HelpModal';
@@ -47,15 +48,27 @@ const AppContent: React.FC = () => {
   const [substituteTeacher, setSubstituteTeacher] = useState<string | undefined>(undefined);
   const [isHelpOpen, setIsHelpOpen] = useState<boolean>(false);
   const { undo, redo } = useTimetable();
+  const toast = useToast();
 
-  // Phone Back button: closes popups first, then goes to the previous screen.
+  // Configure native Android StatusBar (solid forest green, non-overlapping)
   useEffect(() => {
-    return initBackNav(activeTab, (tab) => {
-      if (!(tab in TAB_TITLES)) return;
-      setActiveTab(tab as ActiveTab);
-      try { localStorage.setItem('utCurrentTab', tab); } catch { /* ignore */ }
-      window.scrollTo({ top: 0, behavior: 'auto' });
-    });
+    void initNativeStatusBar();
+  }, []);
+
+  // Phone Back button: closes popups first, navigates back between views, double-back on Home to exit.
+  useEffect(() => {
+    return initBackNav(
+      activeTab,
+      (tab) => {
+        if (!(tab in TAB_TITLES)) return;
+        setActiveTab(tab as ActiveTab);
+        try { localStorage.setItem('utCurrentTab', tab); } catch { /* ignore */ }
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      },
+      {
+        onExitPrompt: () => toast.info('Press back again to exit', 2000)
+      }
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -96,16 +109,16 @@ const AppContent: React.FC = () => {
   }, [undo, redo]);
 
   return (
-    <div className="min-h-screen flex bg-[#F6F5F1] dark:bg-[#111210] text-[#1C1D1A] dark:text-[#ECEBE6] transition-colors duration-200">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip flex bg-[#F6F5F1] dark:bg-[#111210] text-[#1C1D1A] dark:text-[#ECEBE6] transition-colors duration-200">
       <BottomNavBar currentTab={activeTab} onSelectTab={handleSelectTab} />
 
-      <div className="flex-1 flex flex-col min-w-0 lg:pl-[248px]">
+      <div className="flex-1 flex flex-col min-w-0 max-w-full lg:pl-[248px]">
         <TopAppBar
           onOpenHelp={() => setIsHelpOpen(true)}
           activeViewTitle={TAB_TITLES[activeTab] || 'Timetable'}
         />
 
-        <main className="flex-1 w-full max-w-[1440px] mx-auto px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-[84px] lg:pb-12">
+        <main className="flex-1 w-full max-w-[1440px] mx-auto px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-[calc(84px+env(safe-area-inset-bottom,0px))] lg:pb-12 min-w-0">
           <ErrorBoundary>
             {activeTab === 'dashboard' && <DashboardView onNavigate={handleSelectTab} />}
             {activeTab === 'editor' && (

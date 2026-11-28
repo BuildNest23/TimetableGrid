@@ -38,8 +38,8 @@ export const TopAppBar: React.FC<TopAppBarProps> = ({ onOpenHelp, activeViewTitl
 
   return (
     <>
-      <header className="sticky top-0 z-40 h-[52px] bg-[#F6F5F1]/92 dark:bg-[#111210]/92 backdrop-blur-md border-b border-[#E2DFD7] dark:border-[#2D302A] transition-colors">
-        <div className="h-full max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2">
+      <header className="sticky top-0 z-40 pt-safe bg-[#F6F5F1]/92 dark:bg-[#111210]/92 backdrop-blur-md border-b border-[#E2DFD7] dark:border-[#2D302A] transition-colors">
+        <div className="h-[52px] max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2">
           {/* Left: Brand on mobile, Page Title on desktop */}
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="lg:hidden w-8 h-8 rounded-lg bg-[#1B4D3E] dark:bg-[#4E9670] flex items-center justify-center text-white dark:text-[#0B1610] font-extrabold text-xs tracking-tight shrink-0">
@@ -151,7 +151,7 @@ export const TopAppBar: React.FC<TopAppBarProps> = ({ onOpenHelp, activeViewTitl
               role="dialog"
               aria-modal="true"
               aria-label="Install TimetableGrid"
-              className="w-full sm:max-w-sm bg-white dark:bg-[#1A1C19] rounded-t-2xl sm:rounded-2xl p-6 pb-safe shadow-2xl border-t sm:border border-[#E2DFD7] dark:border-[#2D302A]"
+              className="w-full max-w-full sm:max-w-sm max-h-[90dvh] overflow-y-auto bg-white dark:bg-[#1A1C19] rounded-t-2xl sm:rounded-2xl p-6 pb-safe shadow-2xl border-t sm:border border-[#E2DFD7] dark:border-[#2D302A]"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-start justify-between gap-3 mb-3">
