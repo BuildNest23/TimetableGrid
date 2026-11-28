@@ -43,6 +43,8 @@ export interface ComputedPage {
   footerHtml: string;
   rowCount: number;
   customBodyHtml?: string;
+  /** True when rows are stretched to fill the printable page height within the stretch cap. */
+  fillPageHeight?: boolean;
 }
 
 export interface PaginationResult {
@@ -73,6 +75,9 @@ export const A4_PORTRAIT = { width: 794, height: 1123 };
 
 /* Hatched pattern for break column (light grey diagonal lines, not opacity) */
 export const HATCHED_BG = `repeating-linear-gradient(45deg, #bbb, #bbb 1px, #fff 1px, #fff 5px)`;
+
+/* Shared print sans font stack used identically in offscreen measurement, live A4 preview, print, and PDF */
+export const PRINT_FONT_FAMILY = `-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif`;
 
 /**
  * Convert pt to px at 96 DPI: 1 pt = 96/72 px = 1.3333 px.
@@ -176,11 +181,13 @@ export function measureLayoutElements(
       margin: 0 !important;
       padding: 0 !important;
       box-sizing: border-box !important;
+      font-family: ${PRINT_FONT_FAMILY} !important;
+      line-height: 1.2 !important;
     `;
 
     host.innerHTML = `
-      <div id="measure_title_block" style="box-sizing:border-box;">${titleBlockHtml}</div>
-      <table style="text-align:center; width:100%; border-collapse:collapse; table-layout:fixed; overflow-wrap:anywhere; word-break:break-word; background:#fff; border:0.75pt solid #000; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-print-color-adjust:exact; print-color-adjust:exact;">
+      <div id="measure_title_block" style="box-sizing:border-box; font-family:${PRINT_FONT_FAMILY}; line-height:1.2;">${titleBlockHtml}</div>
+      <table style="text-align:center; width:100%; border-collapse:collapse; table-layout:fixed; overflow-wrap:anywhere; word-break:break-word; background:#fff; border:0.75pt solid #000; font-family:${PRINT_FONT_FAMILY}; line-height:1.2; -webkit-print-color-adjust:exact; print-color-adjust:exact;">
         <thead id="measure_thead">${tableHeaderTr}</thead>
         <tbody id="measure_tbody">
           ${rowDefs.map(r => r.render(0)).join('')}
@@ -238,15 +245,15 @@ export function buildTitleBlockHtml(
   const metaLine = [printYear(data), data.printNote].filter(Boolean).join(' · ');
 
   return `
-    <div style="position:relative; text-align:center; ${data.schoolLogo ? 'min-height:80px; padding-left:130px; padding-right:130px;' : ''} margin-bottom:8px; padding-bottom:6px;">
+    <div style="position:relative; text-align:center; font-family:${PRINT_FONT_FAMILY}; line-height:1.2; ${data.schoolLogo ? 'min-height:80px; padding-left:130px; padding-right:130px;' : ''} margin-bottom:8px; padding-bottom:6px;">
       ${logoImgHtml}
       <h1 style="font-family:Georgia, 'Times New Roman', serif; font-size:${(fontPt * 2.2).toFixed(1)}pt; font-weight:700; margin:0; line-height:1.15; color:#000;">
         ${esc(data.schoolName || 'School Timetable')}
       </h1>
-      <div style="font-size:${(fontPt * 1.05).toFixed(1)}pt; font-weight:700; text-transform:uppercase; letter-spacing:0.18em; margin-top:3px; color:#000;">
+      <div style="font-size:${(fontPt * 1.05).toFixed(1)}pt; font-weight:700; text-transform:uppercase; letter-spacing:0.18em; margin-top:3px; line-height:1.2; color:#000;">
         ${esc(subtitle)}
       </div>
-      ${metaLine ? `<div style="font-size:${Math.max(5, fontPt * 0.75).toFixed(1)}pt; color:#000; margin-top:2px;">${esc(metaLine)}</div>` : ''}
+      ${metaLine ? `<div style="font-size:${Math.max(5, fontPt * 0.75).toFixed(1)}pt; line-height:1.2; color:#000; margin-top:2px;">${esc(metaLine)}</div>` : ''}
       <div style="margin-top:6px; border-top:1px solid #000; border-bottom:1px solid #000; height:2px;"></div>
     </div>
   `;
@@ -302,7 +309,7 @@ function buildSectionGroups(
     const thContent = `<div>PERIOD ${p}</div>${timeLabel}`;
     return {
       p,
-      html: `<th style="text-align:center; padding:3px 2px; ${thBorder} font-size:${fontPt}pt; letter-spacing:0.06em;">${thContent}</th>`
+      html: `<th style="text-align:center; padding:3px 2px; ${thBorder} font-size:${fontPt}pt; line-height:1.2; letter-spacing:0.06em;">${thContent}</th>`
     };
   });
 
@@ -325,8 +332,8 @@ function buildSectionGroups(
 
     const buildTableHeader = () => {
       let tr = `<tr style="background:#d9d9d9;">`;
-      tr += `<th style="${GRAY_BG} width:10%; text-align:center; padding:3px 4px; ${thBorder} font-size:${fontPt}pt; letter-spacing:0.06em;">CLASS</th>`;
-      tr += `<th style="${GRAY_BG} width:10%; text-align:center; padding:3px 4px; ${thBorder} font-size:${fontPt}pt; letter-spacing:0.06em;">INCHARGE</th>`;
+      tr += `<th style="${GRAY_BG} width:10%; text-align:center; padding:3px 4px; ${thBorder} font-size:${fontPt}pt; line-height:1.2; letter-spacing:0.06em;">CLASS</th>`;
+      tr += `<th style="${GRAY_BG} width:10%; text-align:center; padding:3px 4px; ${thBorder} font-size:${fontPt}pt; line-height:1.2; letter-spacing:0.06em;">INCHARGE</th>`;
       grayPeriodCols.forEach(col => {
         tr += col.html;
         if (hasBreakCol && col.p === data.breakAfter) tr += breakThHtml;
@@ -354,9 +361,9 @@ function buildSectionGroups(
         label: c[0],
         render: (addedPaddingV: number) => {
           const padV = (cellPaddingV + addedPaddingV).toFixed(2);
-          const fStyle = `text-align:center; font-family:Georgia, 'Times New Roman', serif; font-weight:700; font-size:${(fontPt * 1.05).toFixed(1)}pt; padding:${padV}px ${cellPaddingH + 2}px; ${rowBorder} color:#000; ${GRAY_BG}`;
-          const incStyle = `text-align:center; font-weight:600; font-style:normal; font-size:${fontPt}pt; padding:${padV}px ${cellPaddingH}px; ${rowBorder} color:#000;`;
-          const cStyle = `text-align:center; padding:${padV}px ${cellPaddingH}px; ${rowBorder} font-size:${fontPt}pt; color:#000;`;
+          const fStyle = `text-align:center; font-family:Georgia, 'Times New Roman', serif; font-weight:700; font-size:${(fontPt * 1.05).toFixed(1)}pt; line-height:1.2; padding:${padV}px ${cellPaddingH + 2}px; ${rowBorder} color:#000; ${GRAY_BG}`;
+          const incStyle = `text-align:center; font-weight:600; font-style:normal; font-size:${fontPt}pt; line-height:1.2; padding:${padV}px ${cellPaddingH}px; ${rowBorder} color:#000;`;
+          const cStyle = `text-align:center; line-height:1.2; padding:${padV}px ${cellPaddingH}px; ${rowBorder} font-size:${fontPt}pt; color:#000;`;
 
           let cellsHtml = '';
           cellsLines.forEach((lines, idx) => {
@@ -380,7 +387,7 @@ function buildSectionGroups(
     const makeSectionBandRow = (sec: string): TableRowDef => {
       const secTr = `
         <tr style="background:#fff;">
-          <td colspan="${totalCols}" style="text-align:center; font-weight:800; text-transform:uppercase; letter-spacing:0.14em; font-size:${(fontPt * 0.95).toFixed(1)}pt; padding:4px 0; border:0.75pt solid #000; background:#fff; color:#000;">
+          <td colspan="${totalCols}" style="text-align:center; font-weight:800; text-transform:uppercase; letter-spacing:0.14em; font-size:${(fontPt * 0.95).toFixed(1)}pt; line-height:1.2; padding:4px 0; border:0.75pt solid #000; background:#fff; color:#000;">
             ${esc(sec)} SECTION
           </td>
         </tr>
@@ -457,7 +464,7 @@ function buildSectionGroups(
   if (type === 'allteachers') {
     const buildTableHeader = () => {
       let tr = `<tr style="background:#d9d9d9;">`;
-      tr += `<th style="${GRAY_BG} width:14%; text-align:center; padding:3px 4px; ${thBorder} font-size:${fontPt}pt; letter-spacing:0.06em;">TEACHER</th>`;
+      tr += `<th style="${GRAY_BG} width:14%; text-align:center; padding:3px 4px; ${thBorder} font-size:${fontPt}pt; line-height:1.2; letter-spacing:0.06em;">TEACHER</th>`;
       grayPeriodCols.forEach(col => {
         tr += col.html;
         if (hasBreakCol && col.p === data.breakAfter) tr += breakThHtml;
@@ -478,14 +485,14 @@ function buildSectionGroups(
         label: t,
         render: (addedPaddingV: number) => {
           const padV = (cellPaddingV + addedPaddingV).toFixed(2);
-          const fStyle = `text-align:center; font-family:Georgia, 'Times New Roman', serif; font-weight:700; font-size:${(fontPt * 1.05).toFixed(1)}pt; padding:${padV}px ${cellPaddingH + 2}px; ${rowBorder} color:#000; ${GRAY_BG}`;
-          const cStyle = `text-align:center; padding:${padV}px ${cellPaddingH}px; ${rowBorder} font-size:${fontPt}pt; color:#000; font-weight:600;`;
+          const fStyle = `text-align:center; font-family:Georgia, 'Times New Roman', serif; font-weight:700; font-size:${(fontPt * 1.05).toFixed(1)}pt; line-height:1.2; padding:${padV}px ${cellPaddingH + 2}px; ${rowBorder} color:#000; ${GRAY_BG}`;
+          const cStyle = `text-align:center; line-height:1.2; padding:${padV}px ${cellPaddingH}px; ${rowBorder} font-size:${fontPt}pt; color:#000; font-weight:600;`;
 
           let cellsHtml = '';
           summaries.forEach((summary, idx) => {
             const isFree = summary === 'Free';
             const cellText = isFree ? '—' : summary;
-            cellsHtml += `<td style="${cStyle}">${escWrap(cellText)}</td>`;
+            cellsHtml += `<td style="${cStyle}"><div style="line-height:1.2; text-align:center; color:#000; font-weight:600;">${escWrap(cellText)}</div></td>`;
             if (hasBreakCol && data.periods[idx] === data.breakAfter) {
               cellsHtml += breakTdHtml;
             }
@@ -513,7 +520,7 @@ function buildSectionGroups(
 
     const buildTableHeader = () => {
       let tr = `<tr style="background:#fff;">`;
-      tr += `<th style="width:14%; text-align:center; padding:3px 4px; ${thBorder} font-size:${fontPt}pt; letter-spacing:0.06em;">DAY</th>`;
+      tr += `<th style="width:14%; text-align:center; padding:3px 4px; ${thBorder} font-size:${fontPt}pt; line-height:1.2; letter-spacing:0.06em;">DAY</th>`;
       periodCols.forEach(col => {
         tr += col.html;
         if (hasBreakCol && col.p === data.breakAfter) tr += breakThHtml;
@@ -530,8 +537,8 @@ function buildSectionGroups(
         label: dayName,
         render: (addedPaddingV: number) => {
           const padV = (cellPaddingV + addedPaddingV).toFixed(2);
-          const fStyle = `text-align:center; font-family:Georgia, 'Times New Roman', serif; font-weight:700; font-size:${(fontPt * 1.05).toFixed(1)}pt; padding:${padV}px ${cellPaddingH + 2}px; ${rowBorder} color:#000;`;
-          const cStyle = `text-align:center; padding:${padV}px ${cellPaddingH}px; ${rowBorder} font-size:${fontPt}pt; color:#000; font-weight:600;`;
+          const fStyle = `text-align:center; font-family:Georgia, 'Times New Roman', serif; font-weight:700; font-size:${(fontPt * 1.05).toFixed(1)}pt; line-height:1.2; padding:${padV}px ${cellPaddingH + 2}px; ${rowBorder} color:#000;`;
+          const cStyle = `text-align:center; line-height:1.2; padding:${padV}px ${cellPaddingH}px; ${rowBorder} font-size:${fontPt}pt; color:#000; font-weight:600;`;
 
           let cellsHtml = '';
           dayCells.forEach((line, idx) => {
@@ -566,12 +573,12 @@ function buildSectionGroups(
     const buildTableHeader = () => {
       let tr = `<tr style="background:#fff;">`;
       if (showTimes) {
-        tr += `<th style="width:20%; text-align:center; padding:4px 8px; ${thBorder} font-size:${fontPt}pt; letter-spacing:0.06em;">PERIOD</th>`;
-        tr += `<th style="width:25%; text-align:center; padding:4px 8px; ${thBorder} font-size:${fontPt}pt; letter-spacing:0.06em;">TIME</th>`;
-        tr += `<th style="text-align:center; padding:4px 12px; ${thBorder} font-size:${fontPt}pt; letter-spacing:0.06em;">ASSIGNMENT</th>`;
+        tr += `<th style="width:20%; text-align:center; padding:4px 8px; ${thBorder} font-size:${fontPt}pt; line-height:1.2; letter-spacing:0.06em;">PERIOD</th>`;
+        tr += `<th style="width:25%; text-align:center; padding:4px 8px; ${thBorder} font-size:${fontPt}pt; line-height:1.2; letter-spacing:0.06em;">TIME</th>`;
+        tr += `<th style="text-align:center; padding:4px 12px; ${thBorder} font-size:${fontPt}pt; line-height:1.2; letter-spacing:0.06em;">ASSIGNMENT</th>`;
       } else {
-        tr += `<th style="width:25%; text-align:center; padding:4px 8px; ${thBorder} font-size:${fontPt}pt; letter-spacing:0.06em;">PERIOD</th>`;
-        tr += `<th style="text-align:center; padding:4px 12px; ${thBorder} font-size:${fontPt}pt; letter-spacing:0.06em;">ASSIGNMENT</th>`;
+        tr += `<th style="width:25%; text-align:center; padding:4px 8px; ${thBorder} font-size:${fontPt}pt; line-height:1.2; letter-spacing:0.06em;">PERIOD</th>`;
+        tr += `<th style="text-align:center; padding:4px 12px; ${thBorder} font-size:${fontPt}pt; line-height:1.2; letter-spacing:0.06em;">ASSIGNMENT</th>`;
       }
       tr += `</tr>`;
       return tr;
@@ -587,9 +594,9 @@ function buildSectionGroups(
         label: `Period ${p}`,
         render: (addedPaddingV: number) => {
           const padV = (cellPaddingV + addedPaddingV).toFixed(2);
-          const fStyle = `text-align:center; font-family:Georgia, 'Times New Roman', serif; font-weight:700; font-size:${(fontPt * 1.05).toFixed(1)}pt; padding:${padV}px 8px; ${rowBorder} color:#000;`;
-          const timeStyle = `text-align:center; padding:${padV}px 8px; ${rowBorder} font-size:${fontPt}pt; color:#000; font-weight:600;`;
-          const cStyle = `text-align:center; vertical-align:middle; padding:${padV}px 12px; ${rowBorder} font-size:${fontPt}pt; color:#000; font-weight:600;`;
+          const fStyle = `text-align:center; font-family:Georgia, 'Times New Roman', serif; font-weight:700; font-size:${(fontPt * 1.05).toFixed(1)}pt; line-height:1.2; padding:${padV}px 8px; ${rowBorder} color:#000;`;
+          const timeStyle = `text-align:center; line-height:1.2; padding:${padV}px 8px; ${rowBorder} font-size:${fontPt}pt; color:#000; font-weight:600;`;
+          const cStyle = `text-align:center; vertical-align:middle; line-height:1.2; padding:${padV}px 12px; ${rowBorder} font-size:${fontPt}pt; color:#000; font-weight:600;`;
 
           if (showTimes) {
             return `
@@ -632,12 +639,12 @@ function buildSectionGroups(
   // =========================================================================
   const buildRosterHeader = () => `
     <tr style="background:#fff;">
-      <th style="width:24%; text-align:center; padding:3px 4px; ${thBorder} font-size:${fontPt}pt;">TEACHER</th>
-      <th style="width:14%; text-align:center; padding:3px 4px; ${thBorder} font-size:${fontPt}pt;">GROUP</th>
-      <th style="width:12%; text-align:center; padding:3px 4px; ${thBorder} font-size:${fontPt}pt;">GRADE</th>
-      <th style="width:16%; text-align:center; padding:3px 4px; ${thBorder} font-size:${fontPt}pt;">DESIGNATION</th>
-      <th style="width:20%; text-align:center; padding:3px 4px; ${thBorder} font-size:${fontPt}pt;">INCHARGE OF</th>
-      <th style="width:14%; text-align:center; padding:3px 4px; ${thBorder} font-size:${fontPt}pt;">${periodsHeading(data.periodsDisplay).toUpperCase()}</th>
+      <th style="width:24%; text-align:center; padding:3px 4px; ${thBorder} font-size:${fontPt}pt; line-height:1.2;">TEACHER</th>
+      <th style="width:14%; text-align:center; padding:3px 4px; ${thBorder} font-size:${fontPt}pt; line-height:1.2;">GROUP</th>
+      <th style="width:12%; text-align:center; padding:3px 4px; ${thBorder} font-size:${fontPt}pt; line-height:1.2;">GRADE</th>
+      <th style="width:16%; text-align:center; padding:3px 4px; ${thBorder} font-size:${fontPt}pt; line-height:1.2;">DESIGNATION</th>
+      <th style="width:20%; text-align:center; padding:3px 4px; ${thBorder} font-size:${fontPt}pt; line-height:1.2;">INCHARGE OF</th>
+      <th style="width:14%; text-align:center; padding:3px 4px; ${thBorder} font-size:${fontPt}pt; line-height:1.2;">${periodsHeading(data.periodsDisplay).toUpperCase()}</th>
     </tr>
   `;
 
@@ -651,8 +658,8 @@ function buildSectionGroups(
       label: t,
       render: (addedPaddingV: number) => {
         const padV = (cellPaddingV + addedPaddingV).toFixed(2);
-        const fStyle = `text-align:center; font-family:Georgia, 'Times New Roman', serif; font-weight:700; font-size:${(fontPt * 1.05).toFixed(1)}pt; padding:${padV}px ${cellPaddingH + 2}px; ${rowBorder} color:#000;`;
-        const cStyle = `text-align:center; padding:${padV}px ${cellPaddingH}px; ${rowBorder} font-size:${fontPt}pt; color:#000; font-weight:600;`;
+        const fStyle = `text-align:center; font-family:Georgia, 'Times New Roman', serif; font-weight:700; font-size:${(fontPt * 1.05).toFixed(1)}pt; line-height:1.2; padding:${padV}px ${cellPaddingH + 2}px; ${rowBorder} color:#000;`;
+        const cStyle = `text-align:center; line-height:1.2; padding:${padV}px ${cellPaddingH}px; ${rowBorder} font-size:${fontPt}pt; color:#000; font-weight:600;`;
 
         return `
           <tr style="background:#fff;">
@@ -682,7 +689,7 @@ function buildSectionGroups(
   if (type === 'allclasses') {
     const buildTableHeader = () => {
       let tr = `<tr style="background:#fff;">`;
-      tr += `<th style="width:14%; text-align:center; padding:3px 4px; ${thBorder} font-size:${fontPt}pt; letter-spacing:0.06em;">DAY</th>`;
+      tr += `<th style="width:14%; text-align:center; padding:3px 4px; ${thBorder} font-size:${fontPt}pt; line-height:1.2; letter-spacing:0.06em;">DAY</th>`;
       periodCols.forEach(col => {
         tr += col.html;
         if (hasBreakCol && col.p === data.breakAfter) tr += breakThHtml;
@@ -700,8 +707,8 @@ function buildSectionGroups(
           label: dayName,
           render: (addedPaddingV: number) => {
             const padV = (cellPaddingV + addedPaddingV).toFixed(2);
-            const fStyle = `text-align:center; font-family:Georgia, 'Times New Roman', serif; font-weight:700; font-size:${(fontPt * 1.05).toFixed(1)}pt; padding:${padV}px ${cellPaddingH + 2}px; ${rowBorder} color:#000;`;
-            const cStyle = `text-align:center; padding:${padV}px ${cellPaddingH}px; ${rowBorder} font-size:${fontPt}pt; color:#000; font-weight:600;`;
+            const fStyle = `text-align:center; font-family:Georgia, 'Times New Roman', serif; font-weight:700; font-size:${(fontPt * 1.05).toFixed(1)}pt; line-height:1.2; padding:${padV}px ${cellPaddingH + 2}px; ${rowBorder} color:#000;`;
+            const cStyle = `text-align:center; line-height:1.2; padding:${padV}px ${cellPaddingH}px; ${rowBorder} font-size:${fontPt}pt; color:#000; font-weight:600;`;
 
             let cellsHtml = '';
             dayCells.forEach((line, idx) => {
@@ -752,9 +759,9 @@ function buildSectionGroups(
 
     const buildTimingsHeader = () => `
       <tr style="background:#fff;">
-        <th style="width:24%; text-align:center; padding:4px 8px; ${thBorder} font-size:${fontPt}pt; letter-spacing:0.06em;">PERIOD</th>
-        <th style="width:42%; text-align:center; padding:4px 8px; ${thBorder} font-size:${fontPt}pt; letter-spacing:0.06em;">TIME SLOT</th>
-        <th style="width:34%; text-align:center; padding:4px 8px; ${thBorder} font-size:${fontPt}pt; letter-spacing:0.06em;">DURATION (MINS)</th>
+        <th style="width:24%; text-align:center; padding:4px 8px; ${thBorder} font-size:${fontPt}pt; line-height:1.2; letter-spacing:0.06em;">PERIOD</th>
+        <th style="width:42%; text-align:center; padding:4px 8px; ${thBorder} font-size:${fontPt}pt; line-height:1.2; letter-spacing:0.06em;">TIME SLOT</th>
+        <th style="width:34%; text-align:center; padding:4px 8px; ${thBorder} font-size:${fontPt}pt; line-height:1.2; letter-spacing:0.06em;">DURATION (MINS)</th>
       </tr>
     `;
 
@@ -771,8 +778,8 @@ function buildSectionGroups(
           label: 'Assembly',
           render: (addedPaddingV: number) => {
             const padV = (cellPaddingV + addedPaddingV).toFixed(2);
-            const fStyle = `text-align:center; font-family:Georgia, 'Times New Roman', serif; font-weight:700; font-size:${(fontPt * 1.05).toFixed(1)}pt; padding:${padV}px 8px; ${rowBorder} color:#000;`;
-            const cStyle = `text-align:center; padding:${padV}px 8px; ${rowBorder} font-size:${fontPt}pt; color:#000; font-weight:600;`;
+            const fStyle = `text-align:center; font-family:Georgia, 'Times New Roman', serif; font-weight:700; font-size:${(fontPt * 1.05).toFixed(1)}pt; line-height:1.2; padding:${padV}px 8px; ${rowBorder} color:#000;`;
+            const cStyle = `text-align:center; line-height:1.2; padding:${padV}px 8px; ${rowBorder} font-size:${fontPt}pt; color:#000; font-weight:600;`;
             return `
               <tr style="background:#fff;">
                 <td style="${fStyle}">Assembly</td>
@@ -791,8 +798,8 @@ function buildSectionGroups(
           label: `Period ${p}`,
           render: (addedPaddingV: number) => {
             const padV = (cellPaddingV + addedPaddingV).toFixed(2);
-            const fStyle = `text-align:center; font-family:Georgia, 'Times New Roman', serif; font-weight:700; font-size:${(fontPt * 1.05).toFixed(1)}pt; padding:${padV}px 8px; ${rowBorder} color:#000;`;
-            const cStyle = `text-align:center; padding:${padV}px 8px; ${rowBorder} font-size:${fontPt}pt; color:#000; font-weight:600;`;
+            const fStyle = `text-align:center; font-family:Georgia, 'Times New Roman', serif; font-weight:700; font-size:${(fontPt * 1.05).toFixed(1)}pt; line-height:1.2; padding:${padV}px 8px; ${rowBorder} color:#000;`;
+            const cStyle = `text-align:center; line-height:1.2; padding:${padV}px 8px; ${rowBorder} font-size:${fontPt}pt; color:#000; font-weight:600;`;
             return `
               <tr style="background:#fff;">
                 <td style="${fStyle}">Period ${p}</td>
@@ -811,8 +818,8 @@ function buildSectionGroups(
             label: breakLabel,
             render: (addedPaddingV: number) => {
               const padV = (cellPaddingV + addedPaddingV).toFixed(2);
-              const fStyle = `text-align:center; font-family:Georgia, 'Times New Roman', serif; font-weight:700; font-size:${(fontPt * 1.05).toFixed(1)}pt; padding:${padV}px 8px; ${rowBorder} color:#000;`;
-              const cStyle = `text-align:center; padding:${padV}px 8px; ${rowBorder} font-size:${fontPt}pt; color:#000; font-weight:600;`;
+              const fStyle = `text-align:center; font-family:Georgia, 'Times New Roman', serif; font-weight:700; font-size:${(fontPt * 1.05).toFixed(1)}pt; line-height:1.2; padding:${padV}px 8px; ${rowBorder} color:#000;`;
+              const cStyle = `text-align:center; line-height:1.2; padding:${padV}px 8px; ${rowBorder} font-size:${fontPt}pt; color:#000; font-weight:600;`;
               return `
                 <tr style="background:#fff;">
                   <td style="${fStyle}">${esc(breakLabel)}</td>
@@ -863,7 +870,7 @@ function buildSectionGroups(
           const padV = (cellPaddingV + addedPaddingV + 2).toFixed(2);
           return `
             <tr style="background:#fff;">
-              <td colspan="3" style="text-align:center; font-family:Georgia, 'Times New Roman', serif; font-weight:700; font-size:${(fontPt * 1.05).toFixed(1)}pt; letter-spacing:0.08em; text-transform:uppercase; padding:${padV}px 8px; ${rowBorder} color:#000;">
+              <td colspan="3" style="text-align:center; font-family:Georgia, 'Times New Roman', serif; font-weight:700; font-size:${(fontPt * 1.05).toFixed(1)}pt; line-height:1.2; letter-spacing:0.08em; text-transform:uppercase; padding:${padV}px 8px; ${rowBorder} color:#000;">
                 ${esc(fridayDayName)}${ft.note ? ` — ${esc(ft.note)}` : ''}
               </td>
             </tr>
@@ -1768,9 +1775,16 @@ export function computePrintStudioPages(
     const naturalUsed = bucket.naturalHeight;
 
     let rowsHtml = '';
+    let fillPageHeight = false;
     if (shouldStretch && normalRows.length > 0) {
       const leftoverHeight = Math.max(0, bucket.budget - naturalUsed);
       const rawAddedPerRow = leftoverHeight / normalRows.length;
+      const totalMaxAdded = normalRows.reduce((sum, r) => {
+        const naturalH = r.measuredHeight || (ptToPx(fontPt) * 1.5 + 8);
+        return sum + naturalH * maxAddRatio;
+      }, 0);
+      // Fill 100% of printable height whenever stretching fits comfortably within the 2.2x readability cap
+      fillPageHeight = totalMaxAdded >= leftoverHeight;
 
       rowsHtml = bucket.rows.map(r => {
         if (r.isSection) {
@@ -1794,7 +1808,8 @@ export function computePrintStudioPages(
       tableHeaderHtml: bucket.tableHeaderHtml,
       rowsHtml,
       footerHtml: '',
-      rowCount: bucket.rows.length
+      rowCount: bucket.rows.length,
+      fillPageHeight
     };
   });
 
@@ -1888,6 +1903,8 @@ export function buildPrintableHtml(
         padding: 0;
         background: #fff;
         color: #000;
+        font-family: ${PRINT_FONT_FAMILY};
+        line-height: 1.2;
         display: flex;
         flex-direction: column;
         -webkit-print-color-adjust: exact;
@@ -1897,7 +1914,7 @@ export function buildPrintableHtml(
       ">
         ${page.headerHtml}
         <div style="flex:1; display:flex; flex-direction:column; min-height:0; overflow:visible;">
-          <table style="text-align:center; width:100%; border-collapse:collapse; table-layout:fixed; overflow-wrap:anywhere; word-break:break-word; background:#fff; border:0.75pt solid #000; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-print-color-adjust:exact; print-color-adjust:exact;">
+          <table style="text-align:center; width:100%; ${page.fillPageHeight ? 'height:100%;' : ''} border-collapse:collapse; table-layout:fixed; overflow-wrap:anywhere; word-break:break-word; background:#fff; border:0.75pt solid #000; font-family:${PRINT_FONT_FAMILY}; line-height:1.2; -webkit-print-color-adjust:exact; print-color-adjust:exact;">
             <thead>${page.tableHeaderHtml}</thead>
             <tbody>${page.rowsHtml}</tbody>
           </table>

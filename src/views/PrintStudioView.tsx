@@ -9,7 +9,8 @@ import {
   PrintStudioDocType,
   A4_LANDSCAPE,
   A4_PORTRAIT,
-  MARGIN_PX
+  MARGIN_PX,
+  PRINT_FONT_FAMILY
 } from '../utils/printEngine';
 import { esc } from '../utils/printHtml';
 import { canSaveNativePdf, saveAsPdf, triggerPrint } from '../utils/printUtils';
@@ -939,9 +940,11 @@ export const PrintStudioView: React.FC = () => {
                   transform: `scale(${previewScale})`,
                   transformOrigin: 'top left',
                   padding: `${MARGIN_PX}px`,
-                  boxSizing: 'border-box'
+                  boxSizing: 'border-box',
+                  fontFamily: PRINT_FONT_FAMILY,
+                  lineHeight: 1.2
                 }}
-                className="bg-white text-black shadow-lg rounded-xs border border-[#CFCBC0] flex flex-col overflow-visible select-text font-sans"
+                className="bg-white text-black shadow-lg rounded-xs border border-[#CFCBC0] flex flex-col overflow-visible select-text"
               >
                 {page.customBodyHtml ? (
                   <div
@@ -965,13 +968,15 @@ export const PrintStudioView: React.FC = () => {
                       <table
                         style={{
                           width: '100%',
+                          height: page.fillPageHeight ? '100%' : undefined,
                           borderCollapse: 'collapse',
                           tableLayout: 'fixed',
                           overflowWrap: 'anywhere',
                           wordBreak: 'break-word',
                           background: '#fff',
                           border: '0.75pt solid #000',
-                          fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
+                          fontFamily: PRINT_FONT_FAMILY,
+                          lineHeight: 1.2,
                           WebkitPrintColorAdjust: 'exact',
                           printColorAdjust: 'exact'
                         }}

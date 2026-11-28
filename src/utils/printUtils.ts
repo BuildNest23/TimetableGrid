@@ -168,6 +168,10 @@ export function buildStandalonePrintDocument(
       --page-h: ${pageH};
       ${sizeKey ? `--mult: ${mult};` : ''}
     }
+    .print-studio-page,
+    .print-studio-page table {
+      line-height: 1.2;
+    }
     .print-sheet {
       background: #fff !important;
       color: #000 !important;
@@ -283,7 +287,11 @@ export function buildPdfRenderDocument(
       overflow: hidden !important;
       background: #fff !important;
       color: #000 !important;
+      line-height: 1.2;
       box-sizing: border-box !important;
+    }
+    .print-studio-page table {
+      line-height: 1.2;
     }
     .print-sheet {
       background: #fff !important;
