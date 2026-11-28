@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { useTimetable, TimetableIssue } from '../context/TimetableContext';
 import { useToast } from '../context/ToastContext';
 import { useShare, triggerBlobDownload } from '../context/ShareContext';
@@ -1524,17 +1525,19 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
         </div>
       </section>
 
-      {/* ---------------- DEVICE STORAGE ---------------- */}
+      {/* ---------------- DEVICE / APP STORAGE ---------------- */}
       <section className="bg-white dark:bg-[#1A1C19] rounded-2xl p-4 sm:p-6 border border-[#E2DFD7] dark:border-[#2D302A]">
         <div className="pb-4 mb-5 border-b border-[#E2DFD7] dark:border-[#2D302A]">
           <div className="flex items-center gap-2">
             <Database className="w-4 h-4 text-[#1B4D3E] dark:text-[#6BB68E]" />
             <h2 className="text-base font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">
-              Device Storage
+              {Capacitor.isNativePlatform() ? 'App Storage' : 'Device Storage'}
             </h2>
           </div>
           <p className="text-xs text-[#5C5B55] dark:text-[#A6A59D] mt-0.5">
-            Local browser storage used by TimetableGrid (~5 MB browser quota)
+            {Capacitor.isNativePlatform()
+              ? 'Offline app data saved on this device (~5 MB app data limit)'
+              : 'Local browser storage used by TimetableGrid (~5 MB browser quota)'}
           </p>
         </div>
 
@@ -1600,7 +1603,9 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
           );
         })() : (
           <div className="text-xs text-[#7C7A72] dark:text-[#82817A]">
-            Storage info unavailable in this browser.
+            {Capacitor.isNativePlatform()
+              ? 'App storage info is currently unavailable.'
+              : 'Storage info unavailable in this browser.'}
           </div>
         )}
       </section>

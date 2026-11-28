@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
   TimetableData,
   EMPTY_TIMETABLE_DATA,
@@ -400,7 +401,10 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const notifyStorageError = useCallback((e: unknown) => {
     console.error("Storage error:", e);
     const isFull = e instanceof DOMException && (e.name === 'QuotaExceededError' || e.code === 22 || e.code === 1014);
-    setStorageNotice(isFull ? "Browser storage is full. Please export a backup to free up space." : "Storage operation failed.");
+    const fullMsg = Capacitor.isNativePlatform()
+      ? "App storage is full. Please export a backup to free up space."
+      : "Browser storage is full. Please export a backup to free up space.";
+    setStorageNotice(isFull ? fullMsg : "Storage operation failed.");
     setTimeout(() => setStorageNotice(null), 5000);
   }, []);
 
