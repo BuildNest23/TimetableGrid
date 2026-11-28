@@ -8,6 +8,8 @@ declare global {
   }
 }
 
+let activeCleanup: (() => void) | null = null;
+
 export function triggerPrint(
   htmlContent: string,
   options: {
@@ -21,6 +23,10 @@ export function triggerPrint(
 ) {
   const printArea = document.getElementById('printArea');
   if (!printArea) return;
+
+  if (activeCleanup) {
+    activeCleanup();
+  }
 
   const sizeKey = options.printSize;
   const mult = sizeKey ? (PRINT_SIZES[sizeKey] || PRINT_SIZES.m).mult : 1;
@@ -43,7 +49,20 @@ export function triggerPrint(
       html, body { background: #fff !important; color: #000 !important; }
       #root > div > :not(#printArea) { display: none !important; }
       #root > div { min-height: 0 !important; display: block !important; }
-      #printArea { display: block !important; width: 100% !important; background: #fff !important; --page-h: ${pageH}; }
+      #printArea {
+        display: block !important;
+        position: static !important;
+        left: auto !important;
+        top: auto !important;
+        width: 100% !important;
+        height: auto !important;
+        overflow: visible !important;
+        opacity: 1 !important;
+        pointer-events: auto !important;
+        z-index: auto !important;
+        background: #fff !important;
+        --page-h: ${pageH};
+      }
     }
   `;
 
@@ -66,7 +85,11 @@ export function triggerPrint(
     printArea.style.display = 'none';
     window.removeEventListener('afterprint', cleanup);
     clearTimeout(fallbackTimer);
+    if (activeCleanup === cleanup) {
+      activeCleanup = null;
+    }
   };
+  activeCleanup = cleanup;
 
   // Android bridge has no afterprint → long fallback
   const isAndroid = !!(window.AndroidPrint && typeof window.AndroidPrint.printPage === 'function');
@@ -74,7 +97,7 @@ export function triggerPrint(
   const fallbackTimer = window.setTimeout(cleanup, fallbackMs);
   window.addEventListener('afterprint', cleanup);
 
-  // Give the browser 2 frames to lay out, then print
+  // Give the browser 2 frames to lay out offscreen, then print
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
       try {

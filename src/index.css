@@ -91,6 +91,21 @@
   scrollbar-width: none;
 }
 
+/* Keep #printArea completely offscreen on screen so it never flashes before print dialog opens */
+@media screen {
+  #printArea {
+    position: fixed;
+    left: -9999px;
+    top: 0;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+    z-index: -1;
+  }
+}
+
 /* Print Rules */
 @media print {
   @page {
@@ -113,7 +128,15 @@
   }
   #printArea {
     display: block !important;
+    position: static !important;
+    left: auto !important;
+    top: auto !important;
     width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+    opacity: 1 !important;
+    pointer-events: auto !important;
+    z-index: auto !important;
     background: #fff !important;
     color: #000 !important;
   }

@@ -132,7 +132,7 @@ const AppContent: React.FC = () => {
 
       <HelpModal isOpen={isHelpOpen} onClose={() => setIsHelpOpen(false)} />
 
-      <div id="printArea" style={{ display: 'none' }} />
+      <div id="printArea" style={{ display: 'none' }} aria-hidden="true" />
     </div>
   );
 };
