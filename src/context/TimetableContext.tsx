@@ -1,6 +1,13 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Capacitor } from '@capacitor/core';
 import {
+  NATIVE_DATA_FILE,
+  NATIVE_SCENARIOS_FILE,
+  writeNativeStore,
+  readNativeStore,
+  clearNativeStore
+} from '../utils/nativeStorage';
+import {
   TimetableData,
   EMPTY_TIMETABLE_DATA,
   ClassItem,
@@ -433,6 +440,97 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => clearTimeout(timer);
   }, []);
 
+  const hasUserEditedRef = useRef(false);
+  const scenariosCacheRef = useRef<Record<string, TimetableData>>((() => {
+    try {
+      const raw = localStorage.getItem(SCENARIOS_KEY);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  })());
+
+  const persistMainData = useCallback((nextStr: string) => {
+    hasUserEditedRef.current = true;
+    if (Capacitor.isNativePlatform()) {
+      void writeNativeStore(NATIVE_DATA_FILE, nextStr);
+      try {
+        localStorage.setItem(STORAGE_KEY, nextStr);
+      } catch {
+        // Native Directory.Data is the primary store with no 5 MB web cap
+      }
+      return;
+    }
+    localStorage.setItem(STORAGE_KEY, nextStr);
+  }, []);
+
+  const persistScenarios = useCallback((scenarios: Record<string, TimetableData>) => {
+    scenariosCacheRef.current = scenarios;
+    const str = JSON.stringify(scenarios);
+    if (Capacitor.isNativePlatform()) {
+      void writeNativeStore(NATIVE_SCENARIOS_FILE, str);
+      try {
+        localStorage.setItem(SCENARIOS_KEY, str);
+      } catch {
+        // Native Directory.Data holds full scenarios without 5 MB cap
+      }
+      return;
+    }
+    localStorage.setItem(SCENARIOS_KEY, str);
+  }, []);
+
+  // Hydrate or migrate native Android Directory.Data storage on startup
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let cancelled = false;
+    (async () => {
+      const nativeDataRaw = await readNativeStore(NATIVE_DATA_FILE);
+      if (!cancelled) {
+        if (nativeDataRaw && !hasUserEditedRef.current) {
+          try {
+            const localRaw = localStorage.getItem(STORAGE_KEY);
+            if (!localRaw || localRaw !== nativeDataRaw) {
+              const parsed = normalize(JSON.parse(nativeDataRaw));
+              dataRef.current = parsed;
+              setData(parsed);
+              try {
+                localStorage.setItem(STORAGE_KEY, nativeDataRaw);
+              } catch {
+                // Ignore if larger than WebView 5 MB localStorage cache
+              }
+            }
+          } catch (err) {
+            console.warn('Could not parse native timetable file:', err);
+          }
+        } else if (!nativeDataRaw) {
+          const existingLocal = localStorage.getItem(STORAGE_KEY);
+          if (existingLocal) {
+            void writeNativeStore(NATIVE_DATA_FILE, existingLocal);
+          }
+        }
+      }
+
+      const nativeScenariosRaw = await readNativeStore(NATIVE_SCENARIOS_FILE);
+      if (!cancelled) {
+        if (nativeScenariosRaw) {
+          try {
+            const parsedScenarios = JSON.parse(nativeScenariosRaw);
+            if (parsedScenarios && typeof parsedScenarios === 'object') {
+              scenariosCacheRef.current = { ...scenariosCacheRef.current, ...parsedScenarios };
+            }
+          } catch (err) {
+            console.warn('Could not parse native scenarios file:', err);
+          }
+        } else if (Object.keys(scenariosCacheRef.current).length > 0) {
+          void writeNativeStore(NATIVE_SCENARIOS_FILE, JSON.stringify(scenariosCacheRef.current));
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Pure updater: computes next outside the updater, saves the data and records the change
   const updateData = useCallback((
     updater: (prev: TimetableData) => TimetableData,
@@ -458,9 +556,13 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const h = histRef.current;
 
     try {
-      localStorage.setItem(STORAGE_KEY, nextStr);
+      persistMainData(nextStr);
       if (!silent) {
-        localStorage.setItem('utLastSaved', String(Date.now()));
+        try {
+          localStorage.setItem('utLastSaved', String(Date.now()));
+        } catch {
+          // ignore
+        }
         triggerSaveIndicator();
       }
     } catch (e) {
@@ -468,7 +570,7 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
 
     commitHistory(pruneHistory({ undo: [...h.undo, entry].slice(-MAX_HISTORY), redo: [] }), nextStr);
-  }, [triggerSaveIndicator, notifyStorageError, commitHistory]);
+  }, [triggerSaveIndicator, notifyStorageError, commitHistory, persistMainData]);
 
   const clearChangeLog = useCallback(() => {
     clearSavedHistory();
@@ -485,13 +587,13 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const str = JSON.stringify(restored);
       dataRef.current = restored;
       setData(restored);
-      localStorage.setItem(STORAGE_KEY, str);
+      persistMainData(str);
       triggerSaveIndicator();
       commitHistory({ undo: h.undo.slice(0, -1), redo: [...h.redo, entry].slice(-MAX_HISTORY) }, str);
     } catch (e) {
       notifyStorageError(e);
     }
-  }, [triggerSaveIndicator, notifyStorageError, commitHistory]);
+  }, [triggerSaveIndicator, notifyStorageError, commitHistory, persistMainData]);
 
   const redo = useCallback(() => {
     const h = histRef.current;
@@ -505,14 +607,14 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const str = JSON.stringify(restored);
       dataRef.current = restored;
       setData(restored);
-      localStorage.setItem(STORAGE_KEY, str);
+      persistMainData(str);
       triggerSaveIndicator();
       const pushed: HistoryEntry = { ...entry, patch: actualPatch };
       commitHistory({ undo: [...h.undo, pushed].slice(-MAX_HISTORY), redo: h.redo.slice(0, -1) }, str);
     } catch (e) {
       notifyStorageError(e);
     }
-  }, [triggerSaveIndicator, notifyStorageError, commitHistory]);
+  }, [triggerSaveIndicator, notifyStorageError, commitHistory, persistMainData]);
 
   const inspectSelectiveAction = useCallback((
     entryId: string,
@@ -586,7 +688,7 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const str = JSON.stringify(restored);
         dataRef.current = restored;
         setData(restored);
-        localStorage.setItem(STORAGE_KEY, str);
+        persistMainData(str);
         triggerSaveIndicator();
 
         const revertEntry: HistoryEntry = {
@@ -629,7 +731,7 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const str = JSON.stringify(restored);
         dataRef.current = restored;
         setData(restored);
-        localStorage.setItem(STORAGE_KEY, str);
+        persistMainData(str);
         triggerSaveIndicator();
 
         const isTopRedo = redoIdx === h.redo.length - 1;
@@ -680,7 +782,7 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const str = JSON.stringify(restored);
         dataRef.current = restored;
         setData(restored);
-        localStorage.setItem(STORAGE_KEY, str);
+        persistMainData(str);
         triggerSaveIndicator();
 
         const reapplyEntry: HistoryEntry = {
@@ -705,7 +807,7 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
 
     return { ok: false, status: 'missing' };
-  }, [undo, triggerSaveIndicator, notifyStorageError, commitHistory]);
+  }, [undo, triggerSaveIndicator, notifyStorageError, commitHistory, persistMainData]);
 
   // Shared workload map: guaranteed weekly sum equals sum of daily counts
   const teacherWorkloadMap = useMemo(() => {
@@ -1134,20 +1236,23 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const saveScenario = useCallback((name: string) => {
     try {
-      const raw = localStorage.getItem(SCENARIOS_KEY);
-      const scenarios = raw ? JSON.parse(raw) : {};
-      scenarios[name] = dataRef.current;
-      localStorage.setItem(SCENARIOS_KEY, JSON.stringify(scenarios));
+      const scenarios = { ...scenariosCacheRef.current, [name]: dataRef.current };
+      persistScenarios(scenarios);
     } catch (e) {
       notifyStorageError(e);
     }
-  }, [notifyStorageError]);
+  }, [notifyStorageError, persistScenarios]);
 
   const loadScenario = useCallback((name: string): boolean => {
     try {
-      const raw = localStorage.getItem(SCENARIOS_KEY);
-      if (!raw) return false;
-      const scenarios = JSON.parse(raw);
+      let scenarios = scenariosCacheRef.current;
+      if (!scenarios || !scenarios[name]) {
+        const raw = localStorage.getItem(SCENARIOS_KEY);
+        if (raw) {
+          scenarios = JSON.parse(raw);
+          scenariosCacheRef.current = scenarios;
+        }
+      }
       if (!scenarios || !scenarios[name]) return false;
       updateData(() => normalize(scenarios[name]), false, { tag: 'SCENARIO', where: `Loaded scenario “${name}”` });
       return true;
@@ -1159,20 +1264,26 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const deleteScenario = useCallback((name: string) => {
     try {
-      const raw = localStorage.getItem(SCENARIOS_KEY);
-      if (!raw) return;
-      const scenarios = JSON.parse(raw);
+      const scenarios = { ...scenariosCacheRef.current };
       delete scenarios[name];
-      localStorage.setItem(SCENARIOS_KEY, JSON.stringify(scenarios));
+      persistScenarios(scenarios);
     } catch (e) {
       console.error("Failed to delete scenario:", e);
     }
-  }, []);
+  }, [persistScenarios]);
 
   const getScenarioNames = useCallback((): string[] => {
     try {
+      if (Object.keys(scenariosCacheRef.current).length > 0) {
+        return Object.keys(scenariosCacheRef.current).sort();
+      }
       const raw = localStorage.getItem(SCENARIOS_KEY);
-      return raw ? Object.keys(JSON.parse(raw)).sort() : [];
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        scenariosCacheRef.current = parsed;
+        return Object.keys(parsed).sort();
+      }
+      return [];
     } catch (e) {
       console.error("Failed to get scenario names:", e);
       return [];
@@ -1199,6 +1310,8 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     } catch (e) {
       console.warn("Storage clear error:", e);
     }
+    scenariosCacheRef.current = {};
+    void clearNativeStore();
     dataRef.current = EMPTY_TIMETABLE_DATA;
     setData(EMPTY_TIMETABLE_DATA);
     clearSavedHistory();
@@ -1207,11 +1320,13 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, []);
 
   const exportBackupJson = useCallback((): string => {
-    let scenarios: Record<string, unknown> = {};
-    try {
-      const scenariosRaw = localStorage.getItem(SCENARIOS_KEY);
-      if (scenariosRaw) scenarios = JSON.parse(scenariosRaw);
-    } catch {}
+    let scenarios: Record<string, unknown> = { ...scenariosCacheRef.current };
+    if (Object.keys(scenarios).length === 0) {
+      try {
+        const scenariosRaw = localStorage.getItem(SCENARIOS_KEY);
+        if (scenariosRaw) scenarios = JSON.parse(scenariosRaw);
+      } catch {}
+    }
     return JSON.stringify({
       app: "TimetableGrid",
       version: 4,
@@ -1238,10 +1353,8 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         // Merge scenarios safely without overriding existing ones accidentally
         if (payload.scenarios && typeof payload.scenarios === 'object' && !Array.isArray(payload.scenarios)) {
           try {
-            const raw = localStorage.getItem(SCENARIOS_KEY);
-            const existing = raw ? JSON.parse(raw) : {};
-            const merged = { ...existing, ...payload.scenarios };
-            localStorage.setItem(SCENARIOS_KEY, JSON.stringify(merged));
+            const merged = { ...scenariosCacheRef.current, ...payload.scenarios } as Record<string, TimetableData>;
+            persistScenarios(merged);
           } catch (e) {
             notifyStorageError(e);
           }
@@ -1257,7 +1370,7 @@ export const TimetableProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     } catch {
       return false;
     }
-  }, [updateData, notifyStorageError]);
+  }, [updateData, notifyStorageError, persistScenarios]);
 
   return (
     <TimetableContext.Provider

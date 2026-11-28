@@ -176,12 +176,45 @@ for (const { dir, launcher, foreground } of mipmapDensities) {
   );
 }
 
-// Adaptive icon background color (#1B4D3E)
+// Adaptive icon background color (#1B4D3E) & theme colors for status bar
 const valuesDir = path.join(resDir, 'values');
 fs.mkdirSync(valuesDir, { recursive: true });
 fs.writeFileSync(
   path.join(valuesDir, 'ic_launcher_background.xml'),
   `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#1B4D3E</color>\n</resources>\n`
+);
+fs.writeFileSync(
+  path.join(valuesDir, 'colors.xml'),
+  `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="colorPrimary">#1B4D3E</color>\n    <color name="colorPrimaryDark">#1B4D3E</color>\n    <color name="colorAccent">#2D7A58</color>\n</resources>\n`
+);
+fs.writeFileSync(
+  path.join(valuesDir, 'styles.xml'),
+  `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="Theme.AppCompat.Light.DarkActionBar">
+        <item name="colorPrimary">@color/colorPrimary</item>
+        <item name="colorPrimaryDark">@color/colorPrimaryDark</item>
+        <item name="colorAccent">@color/colorAccent</item>
+    </style>
+
+    <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
+        <item name="android:background">@null</item>
+        <item name="colorPrimary">@color/colorPrimary</item>
+        <item name="colorPrimaryDark">@color/colorPrimaryDark</item>
+        <item name="colorAccent">@color/colorAccent</item>
+        <item name="android:statusBarColor">#1B4D3E</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
+        <item name="android:background">@drawable/splash</item>
+        <item name="android:statusBarColor">#1B4D3E</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
+`
 );
 
 // Replace default Capacitor splash screens with TimetableGrid splash

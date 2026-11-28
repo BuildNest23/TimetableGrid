@@ -38,8 +38,14 @@ export const TopAppBar: React.FC<TopAppBarProps> = ({ onOpenHelp, activeViewTitl
 
   return (
     <>
-      <header className="sticky top-0 z-40 pt-safe bg-[#F6F5F1]/92 dark:bg-[#111210]/92 backdrop-blur-md border-b border-[#E2DFD7] dark:border-[#2D302A] transition-colors">
-        <div className="h-[52px] max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2">
+      <header className="sticky top-0 z-40">
+        <div
+          aria-hidden="true"
+          className="w-full bg-[#1B4D3E]"
+          style={{ height: 'var(--safe-area-inset-top, env(safe-area-inset-top, 0px))' }}
+        />
+        <div className="bg-[#F6F5F1]/92 dark:bg-[#111210]/92 backdrop-blur-md border-b border-[#E2DFD7] dark:border-[#2D302A] transition-colors">
+          <div className="h-[52px] max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2">
           {/* Left: Brand on mobile, Page Title on desktop */}
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="lg:hidden w-8 h-8 rounded-lg bg-[#1B4D3E] dark:bg-[#4E9670] flex items-center justify-center text-white dark:text-[#0B1610] font-extrabold text-xs tracking-tight shrink-0">
@@ -136,6 +142,7 @@ export const TopAppBar: React.FC<TopAppBarProps> = ({ onOpenHelp, activeViewTitl
               <HelpCircle className="w-[18px] h-[18px]" />
             </button>
           </div>
+        </div>
         </div>
       </header>
 

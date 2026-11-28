@@ -3,6 +3,7 @@ import { Capacitor } from '@capacitor/core';
 import { useTimetable, TimetableIssue } from '../context/TimetableContext';
 import { useToast } from '../context/ToastContext';
 import { useShare, triggerBlobDownload } from '../context/ShareContext';
+import { getNativeStorageMetrics, NativeStorageMetrics } from '../utils/nativeStorage';
 import { ConfirmModal, ConfirmDialogOptions } from '../components/ConfirmModal';
 import { ActiveTab, PeriodTime, PeriodsDisplay, DAY_NAMES } from '../types/timetable';
 import {
@@ -560,10 +561,30 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
     updateData(prev => ({ ...prev, autoChainTimes: on }));
   };
 
-  // Storage quota indicator
+  // Storage usage indicator (native Android filesystem vs web ~5 MB browser quota)
+  const isNativeApp = Capacitor.isNativePlatform();
   const [storageInfo, setStorageInfo] = useState<{ bytes: number; quotaBytes: number } | null>(null);
+  const [nativeStorageInfo, setNativeStorageInfo] = useState<NativeStorageMetrics | null>(null);
+
+  const formatStorageSize = (bytes: number): string => {
+    if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  };
 
   const refreshStorageInfo = () => {
+    if (isNativeApp) {
+      let fallbackJson = '';
+      try {
+        fallbackJson = JSON.stringify(data);
+      } catch {
+        // ignore
+      }
+      void getNativeStorageMetrics(fallbackJson, getScenarioNames().length)
+        .then(metrics => setNativeStorageInfo(metrics))
+        .catch(() => setNativeStorageInfo(null));
+      return;
+    }
     try {
       let total = 0;
       for (let i = 0; i < localStorage.length; i++) {
@@ -1531,17 +1552,57 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
           <div className="flex items-center gap-2">
             <Database className="w-4 h-4 text-[#1B4D3E] dark:text-[#6BB68E]" />
             <h2 className="text-base font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">
-              {Capacitor.isNativePlatform() ? 'App Storage' : 'Device Storage'}
+              {isNativeApp ? 'App Storage' : 'Device Storage'}
             </h2>
           </div>
           <p className="text-xs text-[#5C5B55] dark:text-[#A6A59D] mt-0.5">
-            {Capacitor.isNativePlatform()
-              ? 'Offline app data saved on this device (~5 MB app data limit)'
+            {isNativeApp
+              ? 'Offline app data stored directly on your device'
               : 'Local browser storage used by TimetableGrid (~5 MB browser quota)'}
           </p>
         </div>
 
-        {storageInfo ? (() => {
+        {isNativeApp ? (
+          nativeStorageInfo ? (
+            <>
+              <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2 font-mono tabular-nums">
+                <div className="text-xs text-[#5C5B55] dark:text-[#A6A59D]">
+                  <span className="font-bold text-[#1C1D1A] dark:text-[#ECEBE6]">
+                    {formatStorageSize(nativeStorageInfo.usedBytes)}
+                  </span>
+                  <span> used by TimetableGrid</span>
+                </div>
+                <div className="text-xs font-bold text-[#1B4D3E] dark:text-[#6BB68E]">
+                  {nativeStorageInfo.deviceAvailableBytes !== null
+                    ? `${formatStorageSize(nativeStorageInfo.deviceAvailableBytes)} free`
+                    : 'Device storage'}
+                </div>
+              </div>
+
+              <p className="text-xs text-[#5C5B55] dark:text-[#A6A59D] leading-relaxed">
+                Saved directly to Android app storage (no 5 MB browser cap)
+                {nativeStorageInfo.scenarioCount > 0
+                  ? ` · ${nativeStorageInfo.scenarioCount} saved ${nativeStorageInfo.scenarioCount === 1 ? 'scenario' : 'scenarios'}`
+                  : ''}
+                .
+              </p>
+
+              <div className="flex flex-wrap gap-2 mt-4">
+                <button
+                  type="button"
+                  onClick={() => { refreshStorageInfo(); toast.info('Storage usage refreshed'); }}
+                  className="min-h-[44px] px-4 bg-[#F6F5F1] hover:bg-[#EFECE5] dark:bg-[#222520] dark:hover:bg-[#2B2E28] border border-[#E2DFD7] dark:border-[#2D302A] text-[#1C1D1A] dark:text-[#ECEBE6] rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  Refresh
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="text-xs text-[#7C7A72] dark:text-[#82817A]">
+              Measuring app storage…
+            </div>
+          )
+        ) : storageInfo ? (() => {
           const usedKB = Math.round(storageInfo.bytes / 1024);
           const quotaKB = Math.round(storageInfo.quotaBytes / 1024);
           const pct = Math.min(100, (storageInfo.bytes / storageInfo.quotaBytes) * 100);
@@ -1603,9 +1664,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({ onNavigate }) 
           );
         })() : (
           <div className="text-xs text-[#7C7A72] dark:text-[#82817A]">
-            {Capacitor.isNativePlatform()
-              ? 'App storage info is currently unavailable.'
-              : 'Storage info unavailable in this browser.'}
+            Storage info unavailable in this browser.
           </div>
         )}
       </section>
